@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import CampusMap from './CampusMap'
 import LoginModal from './LoginModal'
+import StreamSourcePanel from './StreamSourcePanel'
 import { CAMPUS_AREAS } from './campusAreas'
 
 const TOKEN_STORAGE_KEY = 'smartparking_admin_token'
@@ -48,11 +49,13 @@ const ZONE_META = {
   street: { label: 'Calle', icon: '▦' },
   sidewalk: { label: 'Vereda', icon: '▤' },
   building: { label: 'Edificio', icon: '⌂' },
+  green: { label: 'Área verde', icon: '♣' },
+  water: { label: 'Estero', icon: '≈' },
   empty: { label: 'Fuera del mapa', icon: '◻' },
 }
 
 
-const BLOCKING_ZONES = ['street', 'sidewalk', 'building', 'empty']
+const BLOCKING_ZONES = ['street', 'sidewalk', 'building', 'green', 'water', 'empty']
 
 function getMeta(status) {
   return STATUS_META[status] ?? STATUS_META.free
@@ -68,6 +71,163 @@ function getFallbackLayout(index, totalSpots) {
   const x = 10 + col * (80 / (COLS_PER_ROW - 1 || 1))
   const rotate = row === 1 || row === 3 ? 180 : 0
   return { x, y, rotate }
+}
+
+// Analiza la grilla pintada para dibujar el plano estilo "arquitectónico":
+// bordes solo donde cambia el tipo de zona, sentido de cada calle (línea
+// discontinua y flechas) y orientación de cada plaza (hacia qué calle abre).
+const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' }
+const NOSE_ROTATION = { up: 0, right: 90, down: 180, left: 270 }
+
+function computeScene(cellTypes, rows, cols) {
+  const typeAt = (r, c) => (r < 0 || c < 0 || r >= rows || c >= cols ? undefined : cellTypes[`${r}-${c}`])
+  const info = {}
+
+  // Bloques de estacionamiento contiguos: su forma define la orientación de las plazas.
+  const blockOf = {}
+  const blocks = []
+  Object.entries(cellTypes).forEach(([key, type]) => {
+    if (type !== 'parking' || blockOf[key] !== undefined) return
+    const block = { minR: Infinity, maxR: -Infinity, minC: Infinity, maxC: -Infinity }
+    const id = blocks.push(block) - 1
+    const queue = [key]
+    blockOf[key] = id
+    while (queue.length) {
+      const [r, c] = queue.pop().split('-').map(Number)
+      block.minR = Math.min(block.minR, r); block.maxR = Math.max(block.maxR, r)
+      block.minC = Math.min(block.minC, c); block.maxC = Math.max(block.maxC, c)
+      ;[[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].forEach(([nr, nc]) => {
+        const nk = `${nr}-${nc}`
+        if (typeAt(nr, nc) === 'parking' && blockOf[nk] === undefined) {
+          blockOf[nk] = id
+          queue.push(nk)
+        }
+      })
+    }
+  })
+
+  const streetDistance = (r, c, dr, dc) => {
+    for (let step = 1; step < Math.max(rows, cols); step++) {
+      const t = typeAt(r + dr * step, c + dc * step)
+      if (t === undefined && (r + dr * step < 0 || c + dc * step < 0 || r + dr * step >= rows || c + dc * step >= cols)) return Infinity
+      if (t === 'street') return step
+      if (t === 'building' || t === 'green' || t === 'water') return Infinity
+    }
+    return Infinity
+  }
+
+  Object.entries(cellTypes).forEach(([key, type]) => {
+    const [r, c] = key.split('-').map(Number)
+    const edges = {
+      t: typeAt(r - 1, c) !== type,
+      r: typeAt(r, c + 1) !== type,
+      b: typeAt(r + 1, c) !== type,
+      l: typeAt(r, c - 1) !== type,
+    }
+    const cell = { edges }
+
+    if (type === 'street') {
+      const horiz = !edges.l || !edges.r
+      const vert = !edges.t || !edges.b
+      cell.lane = horiz && vert ? 'x' : vert ? 'v' : 'h'
+      cell.arrows = (cell.lane === 'h' && c % 6 === 3) || (cell.lane === 'v' && r % 5 === 2)
+    }
+
+    if (type === 'parking') {
+      const block = blocks[blockOf[key]]
+      const width = block.maxC - block.minC + 1
+      const height = block.maxR - block.minR + 1
+      // Bloque ancho -> autos en vertical (perpendiculares a la calle), como en el plano de referencia.
+      const vertical = width >= height
+      let facing
+      if (vertical) {
+        const up = streetDistance(r, c, -1, 0)
+        const down = streetDistance(r, c, 1, 0)
+        facing = up === down ? (r - block.minR < height / 2 ? 'up' : 'down') : up < down ? 'up' : 'down'
+      } else {
+        const left = streetDistance(r, c, 0, -1)
+        const right = streetDistance(r, c, 0, 1)
+        facing = left === right ? (c - block.minC < width / 2 ? 'left' : 'right') : left < right ? 'left' : 'right'
+      }
+      cell.stall = vertical ? 'v' : 'h'
+      cell.facing = facing // lado por donde se entra a la plaza (hacia la calle)
+    }
+
+    info[key] = cell
+  })
+  return info
+}
+
+// Plano por defecto para un estacionamiento sin grilla guardada (hoy, AC): es la misma
+// forma de la ilustración antigua (calle con ingreso, bloque cercado por un seto, pasillo,
+// segundo bloque, estero a la derecha y edificio abajo), pero en la grilla del editor, así
+// se dibuja con el mismo diseño que FACE. Las plazas detectadas se ubican en orden,
+// primero en las filas junto al pasillo.
+function buildDefaultPlan(spotIdList) {
+  const cols = 24
+  const rows = 14
+  const cells = {}
+  const fill = (r1, r2, c1, c2, type) => {
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) cells[`${r}-${c}`] = type
+  }
+
+  fill(0, 1, 0, 23, 'empty')        // franja fuera del recinto
+  fill(2, 2, 0, 23, 'street')       // calle principal
+  fill(3, 13, 0, 17, 'empty')
+  fill(3, 9, 1, 1, 'street')        // ingreso
+  fill(3, 3, 2, 15, 'green')        // seto que rodea el primer bloque
+  fill(4, 6, 2, 2, 'green')
+  fill(4, 6, 15, 15, 'green')
+  fill(4, 6, 3, 14, 'parking')      // primer bloque
+  fill(7, 7, 1, 16, 'street')       // pasillo
+  fill(8, 9, 2, 2, 'sidewalk')
+  fill(8, 9, 3, 13, 'parking')      // segundo bloque
+  fill(8, 9, 14, 16, 'sidewalk')
+  fill(3, 9, 16, 17, 'sidewalk')
+  fill(10, 10, 0, 17, 'sidewalk')
+  fill(11, 13, 3, 14, 'building')
+  fill(3, 13, 18, 23, 'empty')      // ribera
+  fill(3, 13, 19, 20, 'water')      // estero
+
+  // Orden de llenado: filas junto al pasillo primero.
+  const slots = []
+  ;[6, 8, 5, 9, 4].forEach((r) => {
+    const lastCol = r >= 8 ? 13 : 14
+    for (let c = 3; c <= lastCol; c++) slots.push({ r, c })
+  })
+  const ids = [...spotIdList].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  const layout = {}
+  ids.slice(0, slots.length).forEach((id, index) => {
+    const { r, c } = slots[index]
+    layout[id] = { x: ((c + 0.5) / cols) * 100, y: ((r + 0.5) / rows) * 100, rotate: 0, r, c }
+  })
+  return { cells, layout, grid: { cols, rows } }
+}
+
+function edgeClasses(edges) {
+  if (!edges) return ''
+  return Object.entries(edges).filter(([, on]) => on).map(([side]) => `edge-${side}`).join(' ')
+}
+
+// Auto visto desde arriba (frente hacia arriba); el color llega por --car-color.
+function CarTopView({ rotation = 0 }) {
+  return (
+    <svg className="car-svg" viewBox="0 0 80 80" aria-hidden="true">
+      <g transform={`rotate(${rotation} 40 40) translate(21 3) scale(0.95 0.925)`}>
+      <rect x="0.5" y="22" width="4" height="7" rx="2" className="car-mirror" />
+      <rect x="35.5" y="22" width="4" height="7" rx="2" className="car-mirror" />
+      <rect x="3" y="2" width="34" height="76" rx="11" className="car-body" />
+      <path d="M9 4.5 h22 a8 8 0 0 1 4 3 v6 h-30 v-6 a8 8 0 0 1 4-3z" className="car-hood-shine" />
+      <rect x="7" y="4" width="7" height="3" rx="1.5" className="car-light" />
+      <rect x="26" y="4" width="7" height="3" rx="1.5" className="car-light" />
+      <path d="M8 27 Q20 20 32 27 L30 36 Q20 32.5 10 36 Z" className="car-glass" />
+      <rect x="10" y="38" width="20" height="20" rx="4" className="car-roof" />
+      <path d="M10 60 Q20 63 30 60 L32 69 Q20 73 8 69 Z" className="car-glass" />
+      <rect x="7" y="73.5" width="6" height="2.5" rx="1.2" className="car-tail" />
+      <rect x="27" y="73.5" width="6" height="2.5" rx="1.2" className="car-tail" />
+      </g>
+    </svg>
+  )
 }
 
 const SOURCE_META = {
@@ -100,6 +260,7 @@ function App() {
 
   // Vista de cámaras del administrador: null = mosaico con todas; un id = cámara individual.
   const [adminCameras, setAdminCameras] = useState([])
+  const [camerasReload, setCamerasReload] = useState(0)
   const [selectedCameraId, setSelectedCameraId] = useState(null)
   const selectedCamera = adminCameras.find((camera) => camera.id === selectedCameraId) ?? null
 
@@ -113,6 +274,8 @@ function App() {
   const [manualSpotId, setManualSpotId] = useState('')  
   const [layoutStatusMsg, setLayoutStatusMsg] = useState('')
   const layoutLoadedRef = useRef(false)
+  // 'loading' | 'saved' (grilla guardada) | 'default' (sin grilla: plano por defecto) | 'custom' (editado sin guardar)
+  const [planSource, setPlanSource] = useState('loading')
   const [cameraZones, setCameraZones] = useState([])
   const [cameraDraft, setCameraDraft] = useState([])
   const [cameraZoneEditing, setCameraZoneEditing] = useState(false)
@@ -170,6 +333,7 @@ function App() {
     setEditMode(false)
     setSelectedSpotId(null)
     setManualSpotId('')
+    setPlanSource('loading')
     if (!mapCameraId) return undefined
 
     let cancelled = false
@@ -185,6 +349,7 @@ function App() {
         setCellTypes(normalizedCells)
         if (data.grid?.cols) setGridCols(data.grid.cols)
         if (data.grid?.rows) setGridRows(data.grid.rows)
+        setPlanSource(Object.keys(normalizedCells).length > 0 ? 'saved' : 'default')
         layoutLoadedRef.current = true
       })
       .catch(() => {
@@ -271,7 +436,7 @@ function App() {
       cancelled = true
       if (timer) clearInterval(timer)
     }
-  }, [isAdmin, authToken, activeView])
+  }, [isAdmin, authToken, activeView, camerasReload])
 
   // Administrador: plazas dibujadas sobre la cámara abierta.
   useEffect(() => {
@@ -347,6 +512,20 @@ function App() {
   }
 
   const spotIds = useMemo(() => Object.keys(parkingSpots).sort(), [parkingSpots])
+
+  // Sin grilla guardada: se dibuja el plano por defecto con el mismo diseño que FACE y
+  // se reubican las plazas si la cámara reporta otras (solo mientras nadie lo edite).
+  const spotIdsKey = spotIds.join('|')
+  useEffect(() => {
+    if (planSource !== 'default') return
+    const plan = buildDefaultPlan(spotIds)
+    setCellTypes(plan.cells)
+    setMapLayout(plan.layout)
+    setGridCols(plan.grid.cols)
+    setGridRows(plan.grid.rows)
+    // spotIds cambia de referencia con cada mensaje SSE; basta con su contenido.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planSource, spotIdsKey])
 
   const filteredSpotIds = useMemo(() => {
     return spotIds.filter((id) => {
@@ -476,6 +655,7 @@ function App() {
         }),
       })
       if (!res.ok) throw new Error('Respuesta no OK')
+      setPlanSource('saved')
       setLayoutStatusMsg('Mapa guardado ✓')
     } catch (err) {
       console.error(err)
@@ -492,24 +672,50 @@ function App() {
   
   const hasZones = Object.keys(cellTypes).length > 0
 
- 
+  const sceneInfo = useMemo(
+    () => computeScene(cellTypes, gridRows, gridCols),
+    [cellTypes, gridRows, gridCols]
+  )
+
+  // Plazas que la cámara reporta pero que aún no están ubicadas en una celda de estacionamiento.
+  const unplacedOnPlan = hasZones
+    ? spotIds.filter((id) => {
+        const pos = mapLayout[id]
+        return !(pos && pos.r !== undefined && sceneInfo[cellKey(pos.r, pos.c)]?.stall)
+      })
+    : []
+
   function renderZonesLayer() {
     return (
       <div className="zones-layer" aria-hidden="true">
         {Object.entries(cellTypes).map(([key, type]) => {
           const [r, c] = key.split('-').map(Number)
           if (r >= gridRows || c >= gridCols || !ZONE_META[type]) return null
+          const cell = sceneInfo[key] || {}
+          const extra = [
+            edgeClasses(cell.edges),
+            cell.lane ? `lane-${cell.lane}` : '',
+            cell.stall ? `stall-${cell.stall} opens-${cell.facing}` : '',
+          ].join(' ')
           return (
             <div
               key={key}
-              className={`zone-cell zone-${type}`}
+              className={`zone-cell zone-${type} ${extra}`}
               style={{
                 left: `${(c / gridCols) * 100}%`,
                 top: `${(r / gridRows) * 100}%`,
-                width: `${100 / gridCols}%`,
-                height: `${100 / gridRows}%`,
+                // +0.6px tapa las costuras de redondeo entre celdas vecinas.
+                width: `calc(${100 / gridCols}% + 0.6px)`,
+                height: `calc(${100 / gridRows}% + 0.6px)`,
               }}
-            />
+            >
+              {cell.arrows && (
+                <svg className={`lane-arrows lane-arrows-${cell.lane}`} viewBox="0 0 40 40" aria-hidden="true">
+                  <path d="M6 11 L14 5 L14 9 L30 9 L30 13 L14 13 L14 17 Z" />
+                  <path d="M34 29 L26 23 L26 27 L10 27 L10 31 L26 31 L26 35 Z" />
+                </svg>
+              )}
+            </div>
           )
         })}
       </div>
@@ -838,6 +1044,13 @@ function App() {
             </div>
           )}
           {!cameraZoneEditing && cameraZonesMsg && <p className="camera-zones-message">{cameraZonesMsg}</p>}
+
+          <StreamSourcePanel
+            camera={selectedCamera}
+            apiUrl={API_URL}
+            adminFetch={adminFetch}
+            onSaved={() => setCamerasReload((n) => n + 1)}
+          />
         </section>}
 
         {activeView === 'map' && !selectedArea && (
@@ -884,7 +1097,11 @@ function App() {
               {isAdmin && (
                 <button
                   className={`mode-toggle ${editMode ? 'is-editing' : ''}`}
-                  onClick={() => setEditMode((v) => !v)}
+                  onClick={() => {
+                    // Al editar el plano por defecto, pasa a ser el punto de partida del administrador.
+                    if (planSource === 'default') setPlanSource('custom')
+                    setEditMode((v) => !v)
+                  }}
                 >
                   {editMode ? '✓ Salir del editor' : '✎ Editar mapa'}
                 </button>
@@ -957,8 +1174,18 @@ function App() {
             {spotIds.length === 0 && !editMode ? (
               <div className="floor-empty">Esperando transmisión de la cámara de seguridad...</div>
             ) : (
-              <div className={`minimap-container ${editMode ? 'is-editing' : ''}`}>
+              <div
+                className={`minimap-container ${editMode ? 'is-editing' : ''} ${hasZones ? 'has-plan' : ''}`}
+                style={hasZones ? { '--plan-ratio': `${gridCols} / ${gridRows}` } : undefined}
+              >
               {hasZones ? renderZonesLayer() : renderSceneBackdrop()}
+
+              {!editMode && unplacedOnPlan.length > 0 && (
+                <div className="plan-unplaced-note">
+                  {unplacedOnPlan.length} plaza{unplacedOnPlan.length === 1 ? '' : 's'} sin ubicar en el plano
+                  {isAdmin ? ' · usa ✎ Editar mapa para ubicarlas' : ''}
+                </div>
+              )}
 
               {editMode ? (
                 <div className="editor-grid-layer">{renderEditorGrid()}</div>
@@ -969,6 +1196,35 @@ function App() {
                     const meta = getMeta(spot.status)
                     const layout = getLayoutFor(id, index, spotIds.length)
                     const isFilteredOut = !filteredSpotIds.includes(id)
+                    const cell = layout.r !== undefined ? sceneInfo[cellKey(layout.r, layout.c)] : null
+
+                    // Con un plano dibujado, las plazas sin celda asignada no se superponen
+                    // en posiciones automáticas: siguen visibles en la lista lateral.
+                    if (hasZones && !cell?.stall) return null
+
+                    if (cell?.stall) {
+                      // Plaza dibujada dentro de su celda: el auto entra de frente desde la calle.
+                      const nose = OPPOSITE[cell.facing]
+                      return (
+                        <button
+                          key={id}
+                          className={`stall-spot opens-${cell.facing} ${selectedSpotId === id ? 'is-active' : ''} ${isFilteredOut ? 'is-filtered-out' : ''} status-${spot.status}`}
+                          style={{
+                            left: `${(layout.c / gridCols) * 100}%`,
+                            top: `${(layout.r / gridRows) * 100}%`,
+                            width: `${100 / gridCols}%`,
+                            height: `${100 / gridRows}%`,
+                            '--spot-color': meta.color,
+                            '--spot-soft': meta.soft,
+                          }}
+                          title={`${id} · ${meta.label}`}
+                          onClick={() => handleSelectSpot(id)}
+                        >
+                          <CarTopView rotation={NOSE_ROTATION[nose]} />
+                          <span className="stall-id">{id.replace('spot_', '')}</span>
+                        </button>
+                      )
+                    }
 
                     return (
                       <button
@@ -1062,6 +1318,12 @@ function App() {
                 <div className="legend-item"><span className="legend-swatch legend-zone-street" /><span>Calle</span></div>
                 <div className="legend-item"><span className="legend-swatch legend-zone-sidewalk" /><span>Vereda</span></div>
                 <div className="legend-item"><span className="legend-swatch legend-zone-building" /><span>Edificio</span></div>
+                {Object.values(cellTypes).includes('green') && (
+                  <div className="legend-item"><span className="legend-swatch legend-zone-green" /><span>Área verde</span></div>
+                )}
+                {Object.values(cellTypes).includes('water') && (
+                  <div className="legend-item"><span className="legend-swatch legend-zone-water" /><span>Estero</span></div>
+                )}
                 <div className="legend-item"><span className="legend-swatch legend-zone-empty" /><span>Fuera del mapa</span></div>
               </>
             )}

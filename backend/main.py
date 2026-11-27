@@ -2,8 +2,10 @@ import asyncio
 import json
 import os
 import time
+import base64
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -57,7 +59,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -133,6 +135,15 @@ class CameraZonesPayload(BaseModel):
 class LoginPayload(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=200)
+
+class CameraSourcePayload(BaseModel):
+    # URL vacía = sin retransmisión (solo video de respaldo).
+    stream_url: str = Field(default="", max_length=2048)
+    # auto: retransmisión y, si falla, video · stream: solo retransmisión · video: solo video.
+    mode: Literal["auto", "stream", "video"] = "auto"
+
+class StreamTestPayload(BaseModel):
+    stream_url: str = Field(min_length=1, max_length=2048)
 
 
 # ---------- SSE ----------
@@ -218,6 +229,52 @@ def normalize_status(status: str) -> str:
     return normalized
 
 
+# ---------- Fuente de video de cada cámara ----------
+
+STREAM_SCHEMES = {"rtsp", "rtsps", "rtmp", "rtmps", "http", "https", "srt", "udp"}
+STREAM_TEST_TIMEOUT_MS = 8000
+
+
+def validate_stream_url(url: str) -> str:
+    """Acepta solo retransmisiones de red: evita que se lean archivos locales del servidor."""
+    url = url.strip()
+    if not url:
+        return ""
+    if any(ch.isspace() for ch in url):
+        raise HTTPException(status_code=422, detail="La URL no puede contener espacios.")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in STREAM_SCHEMES or not parsed.netloc:
+        raise HTTPException(
+            status_code=422,
+            detail="URL no válida. Usa una retransmisión de red, por ejemplo rtsp://usuario:clave@IP:554/stream "
+                   f"(protocolos admitidos: {', '.join(sorted(STREAM_SCHEMES))}).",
+        )
+    return url
+
+
+def camera_source(camera: dict) -> dict:
+    """Fuente efectiva de una cámara: la elegida en el panel o, si no hay, la de cameras.json/.env."""
+    saved = db.get_camera_source(camera["id"])
+    if saved:
+        return {
+            "stream_url": saved.get("stream_url", ""),
+            "mode": saved.get("mode", "auto"),
+            "origin": "admin",
+            "updated_at": saved.get("updated_at"),
+            "updated_by": saved.get("updated_by"),
+        }
+    # mode None: el detector usa su variable DETECTOR_SOURCE (por defecto "auto").
+    return {"stream_url": camera["stream_url"], "mode": None, "origin": "config",
+            "updated_at": None, "updated_by": None}
+
+
+def get_camera_config(camera_id: str) -> dict:
+    camera = CAMERAS_BY_ID.get(camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"No existe la cámara '{camera_id}'.")
+    return camera
+
+
 # ---------- General ----------
 
 @app.get("/")
@@ -282,17 +339,82 @@ def list_cameras(_admin: str = Depends(require_admin)):
     result = []
     for camera in CAMERAS:
         state = camera_states[camera["id"]]
+        source = camera_source(camera)
         result.append({
             "id": camera["id"],
             "name": camera["name"],
             "online": state.is_online(),
             "source": state.source if state.is_online() else None,
-            "has_stream": bool(camera["stream_url"]),
+            "has_stream": bool(source["stream_url"]),
+            "stream_origin": source["origin"],
+            "source_mode": source["mode"],
             "has_fallback_video": bool(camera["fallback_video"]),
             "watch_url": camera["watch_url"],
             **_summarize(state.spots),
         })
     return {"cameras": result}
+
+@app.get("/api/cameras/{camera_id}/source", dependencies=[Depends(require_admin_or_detector)])
+def get_camera_source(camera_id: str):
+    """Retransmisión y modo de fuente vigentes (el detector lo consulta para cambiar en caliente)."""
+    return camera_source(get_camera_config(camera_id))
+
+@app.put("/api/cameras/{camera_id}/source")
+def save_camera_source(camera_id: str, payload: CameraSourcePayload, admin: str = Depends(require_admin)):
+    """Guarda la retransmisión externa de una cámara. El detector la aplica en unos segundos."""
+    camera = get_camera_config(camera_id)
+    stream_url = validate_stream_url(payload.stream_url)
+    if payload.mode == "stream" and not stream_url:
+        raise HTTPException(status_code=422, detail="El modo 'solo retransmisión' necesita una URL.")
+    if payload.mode == "video" and not camera["fallback_video"]:
+        raise HTTPException(status_code=422, detail="Esta cámara no tiene video de respaldo configurado.")
+    db.save_camera_source(camera_id, {
+        "stream_url": stream_url,
+        "mode": payload.mode,
+        "updated_at": time.time(),
+        "updated_by": admin,
+    })
+    return {"success": True, **camera_source(camera)}
+
+@app.delete("/api/cameras/{camera_id}/source")
+def reset_camera_source(camera_id: str, _admin: str = Depends(require_admin)):
+    """Descarta lo configurado en el panel y vuelve a la retransmisión de cameras.json/.env."""
+    camera = get_camera_config(camera_id)
+    db.clear_camera_source(camera_id)
+    return {"success": True, **camera_source(camera)}
+
+@app.post("/api/cameras/source/test")
+def test_stream(payload: StreamTestPayload, _admin: str = Depends(require_admin)):
+    """Intenta abrir una retransmisión y devuelve una imagen de muestra (sin guardar nada)."""
+    import cv2
+
+    url = validate_stream_url(payload.stream_url)
+    started = time.monotonic()
+    capture = cv2.VideoCapture(
+        url, cv2.CAP_FFMPEG,
+        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, STREAM_TEST_TIMEOUT_MS, cv2.CAP_PROP_READ_TIMEOUT_MSEC, STREAM_TEST_TIMEOUT_MS],
+    )
+    try:
+        if not capture.isOpened():
+            return {"ok": False, "message": "No se pudo abrir la retransmisión. Revisa la URL, el usuario/clave "
+                                            "y que el servidor tenga acceso de red a la cámara."}
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            return {"ok": False, "message": "La conexión se abrió, pero no llegó ninguna imagen."}
+        height, width = frame.shape[:2]
+        preview_width = min(480, width)
+        preview = cv2.resize(frame, (preview_width, round(preview_width * height / width)))
+        encoded, buffer = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        return {
+            "ok": True,
+            "message": f"Conexión correcta: {width}×{height}.",
+            "width": width,
+            "height": height,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+            "preview": f"data:image/jpeg;base64,{base64.b64encode(buffer.tobytes()).decode('ascii')}" if encoded else None,
+        }
+    finally:
+        capture.release()
 
 @app.get("/api/cameras/{camera_id}/stream")
 async def camera_video_stream(camera_id: str, _admin: str = Depends(require_admin_query)):

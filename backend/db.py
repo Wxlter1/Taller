@@ -4,6 +4,8 @@ Si ``MONGO_URI`` está definida (en .env), los datos se guardan en MongoDB:
   - admins        -> cuenta del administrador        {_id: "admin", username, password}
   - camera_zones  -> plazas dibujadas por cámara     {_id: <camera_id>, zones: [...]}
   - layouts       -> mapa de distribución por cámara {_id: <camera_id>, layout, cells, grid}
+  - camera_sources -> fuente de video elegida por el administrador
+                     {_id: <camera_id>, stream_url, mode, updated_at, updated_by}
 
 Si no está definida, se usan los archivos JSON de ``DATA_DIR`` como antes
 (útil para desarrollo sin VPN). La primera vez que se conecta a una base vacía,
@@ -23,6 +25,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", str(Path(__file__).resolve().parent)))
 ADMIN_FILE = DATA_DIR / "admin.json"
 LAYOUT_FILE = DATA_DIR / "layout.json"
 CAMERA_ZONES_FILE = DATA_DIR / "camera_zones.json"
+CAMERA_SOURCES_FILE = DATA_DIR / "camera_sources.json"
 
 MONGO_URI = os.getenv("MONGO_URI", "").strip()
 MONGO_DB = os.getenv("MONGO_DB", "smartparking").strip() or "smartparking"
@@ -143,6 +146,36 @@ def save_layout(camera_id: str, layout: dict, default_camera_id: str) -> None:
     layouts = _layouts_from_file(default_camera_id)
     layouts[camera_id] = layout
     _write_json(LAYOUT_FILE, {"cameras": layouts})
+
+
+# ---------- Fuente de video elegida desde el panel de administrador ----------
+
+def get_camera_source(camera_id: str) -> dict | None:
+    """Configuración guardada por el administrador, o None si se usa la de cameras.json/.env."""
+    if use_mongo():
+        return get_db().camera_sources.find_one({"_id": camera_id}, {"_id": 0})
+    data = _read_json(CAMERA_SOURCES_FILE, {})
+    return data.get(camera_id) if isinstance(data, dict) else None
+
+
+def save_camera_source(camera_id: str, source: dict) -> None:
+    if use_mongo():
+        get_db().camera_sources.replace_one({"_id": camera_id}, source, upsert=True)
+        return
+    data = _read_json(CAMERA_SOURCES_FILE, {})
+    data = data if isinstance(data, dict) else {}
+    data[camera_id] = source
+    _write_json(CAMERA_SOURCES_FILE, data)
+
+
+def clear_camera_source(camera_id: str) -> None:
+    if use_mongo():
+        get_db().camera_sources.delete_one({"_id": camera_id})
+        return
+    data = _read_json(CAMERA_SOURCES_FILE, {})
+    if isinstance(data, dict) and camera_id in data:
+        del data[camera_id]
+        _write_json(CAMERA_SOURCES_FILE, data)
 
 
 # ---------- Migración inicial ----------

@@ -11,6 +11,10 @@ La cámara se define en cameras.json (raíz del proyecto). Por defecto (modo "au
   3. mientras usa el video, vuelve a probar la retransmisión cada cierto tiempo y,
      si responde, regresa a ella.
 
+La retransmisión y el modo también se pueden cambiar desde el panel de administrador
+("Fuente de video"): el detector consulta el backend cada SOURCE_POLL_SECONDS y, si
+la configuración cambió, cambia de fuente sin reiniciarse.
+
 Variables opcionales:
   DETECTOR_SOURCE      auto (por defecto) | stream | video | camera (cámara local del equipo)
   MODEL_PATH           modelo YOLO (por defecto models/Det_V2.pt)
@@ -46,6 +50,7 @@ STREAM_ATTEMPTS = 3            # intentos fallidos seguidos antes de pasar al vi
 STREAM_RETRY_SECONDS = float(os.getenv("STREAM_RETRY_SECONDS", "60"))
 STREAM_TIMEOUT_MS = 5000
 UPDATE_HEARTBEAT_SECONDS = 2.0  # aunque no haya cambios, se envía el estado cada 2 s
+SOURCE_POLL_SECONDS = 5.0       # cada cuánto se consulta la fuente elegida en el panel
 
 SOURCE_LABELS = {
     "stream": "RETRANSMISION EN VIVO",
@@ -61,6 +66,11 @@ class ParkingDetector:
         self.camera_id = camera["id"]
         self.source_mode = source_mode
         self.stream_url = camera["stream_url"]
+        # Valores de arranque (cameras.json/.env), por si el administrador descarta su configuración.
+        self.default_source_mode = source_mode
+        self.default_stream_url = camera["stream_url"]
+        self.source_config_key = None
+        self.config_changed = threading.Event()
         video = camera["fallback_video"]
         self.video_path = (video if os.path.isabs(video) else os.path.join(ROOT_DIR, video)) if video else ""
 
@@ -131,7 +141,7 @@ class ParkingDetector:
             if not capture.isOpened():
                 self.log("No se pudo abrir la retransmisión.")
                 return False
-            while not stop_event.is_set():
+            while not self._interrupted(stop_event):
                 ret, frame = capture.read()
                 if not ret:
                     break
@@ -156,7 +166,7 @@ class ParkingDetector:
         started_at = time.monotonic()
         frame_index = 0
         try:
-            while not stop_event.is_set() and not self.stream_is_back.is_set():
+            while not self._interrupted(stop_event) and not self.stream_is_back.is_set():
                 target = started_at + frame_index * frame_interval
                 delay = target - time.monotonic()
                 if delay > 0:
@@ -195,9 +205,62 @@ class ParkingDetector:
                 self.stream_is_back.set()
                 return
 
+    def _interrupted(self, stop_event) -> bool:
+        """True si hay que soltar la fuente actual: se detiene el detector o cambió la configuración."""
+        return stop_event.is_set() or self.config_changed.is_set()
+
+    # ------------------------------------------------------------------
+    # Fuente elegida en el panel de administrador
+    # ------------------------------------------------------------------
+
+    def _apply_source_config(self, data: dict):
+        if self.default_source_mode == "camera":
+            return  # DETECTOR_SOURCE=camera (cámara local) manda sobre el panel.
+        if data.get("origin") == "admin":
+            stream_url = (data.get("stream_url") or "").strip()
+            mode = data.get("mode") or "auto"
+        else:
+            stream_url, mode = self.default_stream_url, self.default_source_mode
+        if mode not in {"auto", "stream", "video"}:
+            return
+        key = (stream_url, mode)
+        if key == self.source_config_key:
+            return
+        first_time = self.source_config_key is None
+        self.source_config_key = key
+        if first_time and key == (self.stream_url, self.source_mode):
+            return
+        self.stream_url, self.source_mode = stream_url, mode
+        origin = "panel de administrador" if data.get("origin") == "admin" else "cameras.json/.env"
+        self.log(f"Nueva fuente desde {origin}: modo {mode}, "
+                 f"retransmisión {'configurada' if stream_url else 'no configurada'}. Cambiando...")
+        self.config_changed.set()
+
+    def _fetch_source_config(self):
+        try:
+            response = requests.get(f"{self.api_base}/source", headers=detector_headers(), timeout=3)
+            if response.status_code == 401:
+                reset_cached_key()
+            elif response.status_code == 200:
+                self._apply_source_config(response.json())
+        except (requests.exceptions.RequestException, ValueError):
+            pass  # El backend puede no estar listo; los otros envíos ya informan el error.
+
+    def _watch_source_config(self, stop_event):
+        """Consulta periódicamente la fuente configurada en el backend (cambio en caliente)."""
+        while not stop_event.wait(SOURCE_POLL_SECONDS):
+            self._fetch_source_config()
+
     def _capture_loop(self, stop_event):
+        while not stop_event.is_set():
+            self.config_changed.clear()
+            self._capture_with_current_source(stop_event)
+            if not self.config_changed.is_set():
+                return
+
+    def _capture_with_current_source(self, stop_event):
         if self.source_mode == "camera":
-            while not stop_event.is_set():
+            while not self._interrupted(stop_event):
                 self._read_live(0, "camera", stop_event)
                 stop_event.wait(2)
             return
@@ -205,19 +268,22 @@ class ParkingDetector:
         use_stream = self.source_mode in {"auto", "stream"} and bool(self.stream_url)
         can_fallback = self.source_mode in {"auto", "video"} and bool(self.video_path)
         if not use_stream and not can_fallback:
-            self.log("La cámara no tiene retransmisión ni video de respaldo configurados en cameras.json.")
-            stop_event.set()
+            self.log("No hay retransmisión ni video de respaldo para el modo elegido; "
+                     "esperando una configuración válida desde el panel...")
+            while not self._interrupted(stop_event):
+                stop_event.wait(1)
             return
 
         mode = "stream" if use_stream else "video"
         failures = 0
-        while not stop_event.is_set():
+        while not self._interrupted(stop_event):
             if mode == "stream":
-                if self._read_live(self.stream_url, "stream", stop_event):
+                stream_url = self.stream_url
+                if self._read_live(stream_url, "stream", stop_event):
                     failures = 0
                 else:
                     failures += 1
-                if stop_event.is_set():
+                if self._interrupted(stop_event):
                     break
                 if can_fallback and failures >= STREAM_ATTEMPTS:
                     self.log("Sin imagen de la retransmisión; se usará el video de respaldo.")
@@ -246,6 +312,11 @@ class ParkingDetector:
         stop_event = threading.Event()
         capture_thread = threading.Thread(target=self._capture_loop, args=(stop_event,), daemon=True)
         publisher_thread = threading.Thread(target=self._publish_latest_frames, args=(stop_event,), daemon=True)
+        source_thread = threading.Thread(target=self._watch_source_config, args=(stop_event,), daemon=True)
+        # Arranca ya con la fuente elegida en el panel (si el backend responde).
+        self._fetch_source_config()
+        self.config_changed.clear()
+        source_thread.start()
         capture_thread.start()
         publisher_thread.start()
 
