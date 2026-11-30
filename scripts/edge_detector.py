@@ -21,6 +21,12 @@ Variables opcionales:
   BACKEND_URL          dirección del backend (por defecto http://localhost:8000)
   DETECTOR_IMAGE_SIZE  resolución de inferencia (por defecto 320)
   STREAM_RETRY_SECONDS cada cuánto se vuelve a probar la retransmisión (por defecto 60)
+  DETECTOR_FPS         análisis YOLO por segundo (por defecto 2). Un auto tarda segundos en
+                       estacionarse: analizar más seguido no cambia el resultado y gasta CPU/GPU.
+                       0 = sin límite (analiza todo lo que alcance, como antes).
+  PREVIEW_FPS          imágenes por segundo del video del administrador (por defecto 10). Solo se
+                       envían a ese ritmo mientras alguien lo está mirando; si nadie lo mira, una
+                       cada IDLE_FRAME_SECONDS para que la miniatura no quede congelada.
 """
 import argparse
 import os
@@ -51,6 +57,15 @@ STREAM_RETRY_SECONDS = float(os.getenv("STREAM_RETRY_SECONDS", "60"))
 STREAM_TIMEOUT_MS = 5000
 UPDATE_HEARTBEAT_SECONDS = 2.0  # aunque no haya cambios, se envía el estado cada 2 s
 SOURCE_POLL_SECONDS = 5.0       # cada cuánto se consulta la fuente elegida en el panel
+DETECTOR_FPS = float(os.getenv("DETECTOR_FPS", "2"))
+PREVIEW_FPS = max(1.0, float(os.getenv("PREVIEW_FPS", "10")))
+IDLE_FRAME_SECONDS = 2.0
+# Si el último análisis tiene más de esto, sus recuadros ya no coinciden con el video.
+STALE_BOX_SECONDS = max(1.0, 2.5 / DETECTOR_FPS) if DETECTOR_FPS > 0 else 1.0
+# Hilos de CPU para YOLO en ESTE detector. Por defecto PyTorch usa la mitad de los núcleos
+# en cada proceso: con 3 cámaras eso pide más hilos de los que hay y todos van lentos.
+# run_detectors.py lo reparte según la cantidad de cámaras.
+TORCH_THREADS = int(os.getenv("TORCH_THREADS", "0")) or max(1, (os.cpu_count() or 4) // 4)
 
 SOURCE_LABELS = {
     "stream": "RETRANSMISION EN VIVO",
@@ -78,6 +93,12 @@ class ParkingDetector:
         self.log(f"Dispositivo: {self.device.upper()}")
         if self.device == 'cuda':
             self.log(f"GPU: {torch.cuda.get_device_name(0)}")
+        else:
+            torch.set_num_threads(TORCH_THREADS)
+            self.log(f"Hilos de CPU para YOLO: {TORCH_THREADS} (TORCH_THREADS)")
+        # OpenCV también reparte cada operación en todos los núcleos; con varios detectores
+        # a la vez es mejor que cada uno use pocos.
+        cv2.setNumThreads(2)
 
         self.inference_size = int(os.getenv("DETECTOR_IMAGE_SIZE", "320"))
         if self.inference_size < 32:
@@ -94,8 +115,10 @@ class ParkingDetector:
         self.latest_frame_lock = threading.Lock()
         self.latest_frame = None
         self.latest_frame_id = 0
-        self.latest_annotated_frame = None
-        self.latest_annotated_frame_id = 0
+        self.analysis_lock = threading.Lock()
+        self.last_vehicles = []      # vehículos del último análisis (para dibujar el video)
+        self.last_analysis_at = 0.0
+        self.viewers = 1             # personas mirando el video (lo informa el backend)
         self.last_inference_at = None
         self.inference_fps = 0.0
         self.active_source = None
@@ -111,7 +134,8 @@ class ParkingDetector:
     # ------------------------------------------------------------------
 
     def _store_frame(self, frame, source: str):
-        frame = self._resize_frame(frame)
+        # Se guarda tal cual: solo se reduce de tamaño la imagen que se analiza o se envía
+        # (unas 12 por segundo), no las ~30 por segundo que llegan de la cámara o el video.
         with self.latest_frame_lock:
             self.latest_frame = frame
             self.latest_frame_id += 1
@@ -321,11 +345,20 @@ class ParkingDetector:
         publisher_thread.start()
 
         last_detected_frame_id = 0
+        # Ritmo de análisis: con DETECTOR_FPS=2 se analiza una imagen cada 0,5 s y las del
+        # medio se descartan sin pasar por YOLO (el video sigue fluyendo igual).
+        min_interval = 1.0 / DETECTOR_FPS if DETECTOR_FPS > 0 else 0.0
+        next_inference_at = 0.0
         try:
             while not stop_event.is_set():
+                wait = next_inference_at - time.monotonic()
+                if wait > 0:
+                    stop_event.wait(min(wait, 0.1))
+                    continue
+
                 with self.latest_frame_lock:
                     frame_id = self.latest_frame_id
-                    frame = self.latest_frame.copy() if self.latest_frame is not None else None
+                    frame = self.latest_frame
                     source = self.active_source
 
                 if frame is None or frame_id == last_detected_frame_id:
@@ -333,12 +366,11 @@ class ParkingDetector:
                     continue
 
                 last_detected_frame_id = frame_id
+                next_inference_at = time.monotonic() + min_interval
+                frame = self._resize_frame(frame)
                 results = self._track_frame(frame)
                 self._refresh_camera_zones()
-                annotated_frame = self._process_detections(results[0], frame, source)
-                with self.latest_frame_lock:
-                    self.latest_annotated_frame = annotated_frame
-                    self.latest_annotated_frame_id += 1
+                self._analyze(results[0], frame)
                 self._send_update(source)
         finally:
             stop_event.set()
@@ -394,21 +426,28 @@ class ParkingDetector:
                 self.log("✗ El backend rechazó la clave del detector al enviar el frame")
             elif response.status_code != 200:
                 self.log(f"✗ Error al enviar frame al backend: {response.status_code}")
-        except requests.exceptions.RequestException as e:
+            else:
+                self.viewers = int(response.json().get("viewers", 1))
+        except (requests.exceptions.RequestException, ValueError) as e:
             self.log(f"✗ Error de conexión al enviar frame: {e}")
 
     def _publish_latest_frames(self, stop_event):
-        """Publica el último frame procesado por YOLO sin bloquear la inferencia."""
+        """Video del administrador: toma la imagen más reciente (no solo las analizadas),
+        le dibuja encima el resultado del último análisis y la envía a PREVIEW_FPS.
+        Si nadie está mirando, envía solo una cada IDLE_FRAME_SECONDS."""
         last_frame_id = 0
         while not stop_event.is_set():
+            interval = 1.0 / PREVIEW_FPS if self.viewers > 0 else IDLE_FRAME_SECONDS
+            started = time.monotonic()
             with self.latest_frame_lock:
-                frame_id = self.latest_annotated_frame_id
-                frame = self.latest_annotated_frame.copy() if self.latest_annotated_frame is not None else None
+                frame_id = self.latest_frame_id
+                frame = self.latest_frame
+                source = self.active_source
             if frame is not None and frame_id != last_frame_id:
-                self._send_camera_frame(frame)
                 last_frame_id = frame_id
-            else:
-                stop_event.wait(0.02)
+                # _resize_frame devuelve una copia: se puede dibujar encima sin tocar el original.
+                self._send_camera_frame(self._annotate(self._resize_frame(frame), source))
+            stop_event.wait(max(0.01, interval - (time.monotonic() - started)))
 
     def _refresh_camera_zones(self):
         """Actualiza periódicamente las plazas configuradas desde el backend."""
@@ -464,8 +503,8 @@ class ParkingDetector:
     # Detección y anotación
     # ------------------------------------------------------------------
 
-    def _process_detections(self, results, frame, source):
-        """Calcula la ocupación y anota vehículos, IDs de seguimiento y plazas."""
+    def _analyze(self, results, frame):
+        """Calcula qué plazas están ocupadas (centro del vehículo dentro del polígono)."""
         boxes = results.boxes
         vehicles = []
         if boxes is not None:
@@ -486,43 +525,66 @@ class ParkingDetector:
 
         parking_spots = {}
         frame_height, frame_width = frame.shape[:2]
-        annotated_frame = frame.copy()
-
-        header = f"{SOURCE_LABELS.get(source, '')} | YOLO: {self.inference_fps:.1f} FPS | {self.inference_size}px"
-        (text_width, _), _ = cv2.getTextSize(header, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-        header_color = (80, 200, 120) if source == "stream" else (0, 190, 255)
-        cv2.rectangle(annotated_frame, (8, 8), (24 + text_width, 38), (20, 20, 20), -1)
-        cv2.putText(annotated_frame, header, (16, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.55, header_color, 2, cv2.LINE_AA)
-
         for zone in self.camera_zones:
-            points = [
-                (round(point["x"] * (frame_width - 1)), round(point["y"] * (frame_height - 1)))
-                for point in zone["points"]
-            ]
-            polygon = np.array(points, dtype="int32")
+            polygon = self._zone_polygon(zone, frame_width, frame_height)
             occupied_confidence = 0.0
             for vehicle in vehicles:
                 center_x, center_y = vehicle["center"]
                 if cv2.pointPolygonTest(polygon, (float(center_x), float(center_y)), False) >= 0:
                     occupied_confidence = max(occupied_confidence, vehicle["confidence"])
-
             occupied = occupied_confidence > 0
-            status = "occupied" if occupied else "free"
             parking_spots[zone["id"]] = {
-                "status": status,
+                "status": "occupied" if occupied else "free",
                 "confidence": round(occupied_confidence, 3) if occupied else 1.0,
             }
 
-            color = (70, 90, 245) if occupied else (80, 200, 120)
-            cv2.polylines(annotated_frame, [polygon], True, color, 2, cv2.LINE_AA)
-            zone_label = (
-                f"{zone['id']}  {status.upper()} {occupied_confidence:.0%}" if occupied else f"{zone['id']}  LIBRE"
-            )
-            label_y = max(20, points[0][1] - 8)
-            cv2.putText(annotated_frame, zone_label, (points[0][0], label_y),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
+        with self.analysis_lock:
+            self.parking_spots = parking_spots
+            self.last_vehicles = vehicles
+            self.last_analysis_at = time.monotonic()
 
-        self.parking_spots = parking_spots
+    @staticmethod
+    def _zone_polygon(zone, frame_width, frame_height):
+        return np.array([
+            (round(point["x"] * (frame_width - 1)), round(point["y"] * (frame_height - 1)))
+            for point in zone["points"]
+        ], dtype="int32")
+
+    def _annotate(self, frame, source):
+        """Dibuja sobre la imagen el resultado del último análisis (barato: sin YOLO)."""
+        with self.analysis_lock:
+            spots = dict(self.parking_spots)
+            vehicles = list(self.last_vehicles)
+        zones = list(self.camera_zones)
+        frame_height, frame_width = frame.shape[:2]
+
+        # Los recuadros son del último análisis. Si ese análisis es viejo (CPU saturada), los
+        # autos ya se movieron: dibujarlos confundiría, así que se omiten hasta el siguiente.
+        boxes_fresh = time.monotonic() - self.last_analysis_at <= STALE_BOX_SECONDS
+        if not boxes_fresh:
+            vehicles = []
+        header = (f"{SOURCE_LABELS.get(source, '')} | YOLO: {self.inference_fps:.1f}/s"
+                  f" | {self.inference_size}px{'' if boxes_fresh else ' | ANALISIS ATRASADO'}")
+        (text_width, _), _ = cv2.getTextSize(header, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+        header_color = (80, 200, 120) if source == "stream" else (0, 190, 255)
+        cv2.rectangle(frame, (8, 8), (24 + text_width, 38), (20, 20, 20), -1)
+        cv2.putText(frame, header, (16, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.55, header_color, 2, cv2.LINE_AA)
+
+        for zone in zones:
+            polygon = self._zone_polygon(zone, frame_width, frame_height)
+            spot = spots.get(zone["id"], {"status": "free", "confidence": 1.0})
+            occupied = spot["status"] == "occupied"
+            color = (70, 90, 245) if occupied else (80, 200, 120)
+            if zone.get("accessible"):
+                # Plaza para personas con discapacidad: borde ancho azul por debajo del de estado.
+                cv2.polylines(frame, [polygon], True, (200, 120, 30), 6, cv2.LINE_AA)
+            cv2.polylines(frame, [polygon], True, color, 2, cv2.LINE_AA)
+            tag = " [PcD]" if zone.get("accessible") else ""
+            zone_label = (f"{zone['id']}{tag}  OCUPADO {spot['confidence']:.0%}" if occupied
+                          else f"{zone['id']}{tag}  LIBRE")
+            x, y = polygon[0]
+            cv2.putText(frame, zone_label, (int(x), max(20, int(y) - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
 
         for vehicle in vehicles:
             x1, y1, x2, y2 = vehicle["box"]
@@ -534,30 +596,50 @@ class ParkingDetector:
             )
             track_label = f"ID {track_id}" if track_id is not None else "Vehiculo"
             label = f"{vehicle['class_name']} {track_label} {vehicle['confidence']:.0%}"
-            cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), color, 2)
-            cv2.circle(annotated_frame, (round(vehicle["center"][0]), round(vehicle["center"][1])), 4, color, -1)
-            cv2.putText(annotated_frame, label, (x1, max(20, y1 - 8)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+            cv2.circle(frame, (round(vehicle["center"][0]), round(vehicle["center"][1])), 4, color, -1)
+            cv2.putText(frame, label, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
 
-        return annotated_frame
+        return frame
 
 
 def _handle_sigterm(_signum, _frame):
     raise KeyboardInterrupt
 
 
+def fetch_backend_cameras(attempts: int = 10):
+    """Lista de cámaras según el backend (incluye las agregadas desde el panel)."""
+    for attempt in range(attempts):
+        try:
+            response = requests.get(f"{BACKEND_URL_ENV.rstrip('/')}/api/detector/cameras",
+                                    headers=detector_headers(), timeout=3)
+            if response.status_code == 401:
+                reset_cached_key()
+            elif response.status_code == 200:
+                return {camera["id"]: camera for camera in response.json()["cameras"]}
+        except (requests.exceptions.RequestException, ValueError, KeyError):
+            pass
+        if attempt < attempts - 1:
+            time.sleep(2)
+    return None
+
+
 def main():
-    cameras = {camera["id"]: camera for camera in load_cameras()}
     parser = argparse.ArgumentParser(description="Detector de estacionamientos para una cámara.")
     parser.add_argument("--camera", default=os.getenv("CAMERA_ID"),
-                        help=f"Id de la cámara en cameras.json ({', '.join(cameras)})")
+                        help="Id de la cámara (cameras.json o agregada desde el panel)")
     args = parser.parse_args()
-
-    camera_id = args.camera or next(iter(cameras))
-    if camera_id not in cameras:
-        raise SystemExit(f"La cámara '{camera_id}' no existe en cameras.json ({', '.join(cameras)}).")
     if DETECTOR_SOURCE not in {"auto", "stream", "video", "camera"}:
         raise SystemExit("DETECTOR_SOURCE debe ser 'auto', 'stream', 'video' o 'camera'.")
+
+    wait_for_key()
+    static_cameras = {camera["id"]: camera for camera in load_cameras()}
+    camera_id = args.camera or next(iter(static_cameras))
+    # Las cámaras de cameras.json funcionan aunque el backend tarde en responder; las
+    # agregadas desde el panel solo existen en el backend.
+    cameras = static_cameras if camera_id in static_cameras else (fetch_backend_cameras() or {})
+    if camera_id not in cameras:
+        raise SystemExit(f"La cámara '{camera_id}' no existe en cameras.json ni en el backend.")
 
     camera = cameras[camera_id]
     signal.signal(signal.SIGTERM, _handle_sigterm)
@@ -565,13 +647,14 @@ def main():
     print("\n" + "=" * 50)
     print(f"SmartParking - Edge Detector · {camera['name']} ({camera_id})")
     print("=" * 50)
-    wait_for_key()
     detector = ParkingDetector(camera, DETECTOR_SOURCE)
+    rate = f"{DETECTOR_FPS:g} por segundo" if DETECTOR_FPS > 0 else "sin límite"
     detector.log(f"Modelo: {MODEL_PATH}")
     detector.log(f"Modo de fuente: {DETECTOR_SOURCE}")
     detector.log(f"Retransmisión: {'configurada' if camera['stream_url'] else 'no configurada'}")
     detector.log(f"Video de respaldo: {camera['fallback_video'] or 'no configurado'}")
     detector.log(f"imgsz: {detector.inference_size} (DETECTOR_IMAGE_SIZE)")
+    detector.log(f"Análisis YOLO: {rate} (DETECTOR_FPS)")
     detector.log("Presiona Ctrl+C para detener")
 
     try:

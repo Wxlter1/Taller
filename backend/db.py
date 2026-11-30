@@ -6,6 +6,8 @@ Si ``MONGO_URI`` está definida (en .env), los datos se guardan en MongoDB:
   - layouts       -> mapa de distribución por cámara {_id: <camera_id>, layout, cells, grid}
   - camera_sources -> fuente de video elegida por el administrador
                      {_id: <camera_id>, stream_url, mode, updated_at, updated_by}
+  - cameras       -> cámaras agregadas desde el panel {_id: <camera_id>, name, stream_url, fallback_video, map, ...}
+  - audit_log     -> registro de auditoría {ts, user, ip, action, target, detail, user_agent}
 
 Si no está definida, se usan los archivos JSON de ``DATA_DIR`` como antes
 (útil para desarrollo sin VPN). La primera vez que se conecta a una base vacía,
@@ -26,6 +28,8 @@ ADMIN_FILE = DATA_DIR / "admin.json"
 LAYOUT_FILE = DATA_DIR / "layout.json"
 CAMERA_ZONES_FILE = DATA_DIR / "camera_zones.json"
 CAMERA_SOURCES_FILE = DATA_DIR / "camera_sources.json"
+CUSTOM_CAMERAS_FILE = DATA_DIR / "custom_cameras.json"
+AUDIT_FILE = DATA_DIR / "audit_log.jsonl"
 
 MONGO_URI = os.getenv("MONGO_URI", "").strip()
 MONGO_DB = os.getenv("MONGO_DB", "smartparking").strip() or "smartparking"
@@ -176,6 +180,89 @@ def clear_camera_source(camera_id: str) -> None:
     if isinstance(data, dict) and camera_id in data:
         del data[camera_id]
         _write_json(CAMERA_SOURCES_FILE, data)
+
+
+# ---------- Cámaras agregadas desde el panel ----------
+
+def list_custom_cameras() -> list[dict]:
+    if use_mongo():
+        return [{"id": doc.pop("_id"), **doc} for doc in get_db().cameras.find().sort("created_at", 1)]
+    data = _read_json(CUSTOM_CAMERAS_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def save_custom_camera(camera: dict) -> None:
+    if use_mongo():
+        doc = {k: v for k, v in camera.items() if k != "id"}
+        get_db().cameras.replace_one({"_id": camera["id"]}, doc, upsert=True)
+        return
+    cameras = [c for c in list_custom_cameras() if c.get("id") != camera["id"]]
+    cameras.append(camera)
+    _write_json(CUSTOM_CAMERAS_FILE, cameras)
+
+
+def delete_camera_data(camera_id: str) -> None:
+    """Borra la cámara agregada y todo lo asociado (plazas, plano y fuente)."""
+    if use_mongo():
+        db = get_db()
+        db.cameras.delete_one({"_id": camera_id})
+        db.camera_zones.delete_one({"_id": camera_id})
+        db.layouts.delete_one({"_id": camera_id})
+        db.camera_sources.delete_one({"_id": camera_id})
+        return
+    _write_json(CUSTOM_CAMERAS_FILE, [c for c in list_custom_cameras() if c.get("id") != camera_id])
+    clear_camera_source(camera_id)
+    zones = _read_json(CAMERA_ZONES_FILE, {})
+    if isinstance(zones, dict) and camera_id in zones:
+        del zones[camera_id]
+        _write_json(CAMERA_ZONES_FILE, zones)
+    layouts = _read_json(LAYOUT_FILE, {})
+    if isinstance(layouts, dict) and camera_id in layouts.get("cameras", {}):
+        del layouts["cameras"][camera_id]
+        _write_json(LAYOUT_FILE, layouts)
+
+
+# ---------- Auditoría ----------
+
+def add_audit(entry: dict) -> None:
+    if use_mongo():
+        get_db().audit_log.insert_one(dict(entry))
+        return
+    with AUDIT_FILE.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def list_audit(limit: int = 100, before: float | None = None, action: str | None = None) -> list[dict]:
+    """Eventos más recientes primero. ``before`` pagina hacia atrás por fecha."""
+    if use_mongo():
+        query: dict = {}
+        if before is not None:
+            query["ts"] = {"$lt": before}
+        if action:
+            query["action"] = action
+        return list(get_db().audit_log.find(query, {"_id": 0}).sort("ts", -1).limit(limit))
+    if not AUDIT_FILE.exists():
+        return []
+    entries = []
+    with AUDIT_FILE.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if before is not None and entry.get("ts", 0) >= before:
+                continue
+            if action and entry.get("action") != action:
+                continue
+            entries.append(entry)
+    entries.sort(key=lambda e: e.get("ts", 0), reverse=True)
+    return entries[:limit]
+
+
+def ensure_indexes() -> None:
+    if use_mongo():
+        get_db().audit_log.create_index([("ts", -1)])
+        get_db().audit_log.create_index([("action", 1), ("ts", -1)])
 
 
 # ---------- Migración inicial ----------

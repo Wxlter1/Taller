@@ -17,7 +17,7 @@ import secrets
 import time
 from pathlib import Path
 
-from fastapi import Header, HTTPException, Query, status
+from fastapi import Header, HTTPException, status
 
 from .db import ADMIN_FILE, DATA_DIR, load_admin, store_admin
 
@@ -82,15 +82,38 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+# Pase temporal para abrir el video MJPEG (<img src> no puede enviar cabeceras). Va en la
+# URL, así que dura poco y solo sirve para eso: no da acceso al resto de la API.
+STREAM_TICKET_TTL_SECONDS = 60
+
+# Tokens revocados al cerrar sesión: {jti: expiración}. Se limpian solos al expirar.
+_revoked_tokens: dict[str, float] = {}
+
+
+def _sign(claims: dict) -> str:
+    payload = _b64(json.dumps(claims).encode("utf-8"))
+    signature = _b64(hmac.new(_get_secret(), payload.encode("ascii"), hashlib.sha256).digest())
+    return f"{payload}.{signature}"
+
+
 def create_token(username: str) -> tuple[str, int]:
     expires_at = int(time.time()) + TOKEN_TTL_SECONDS
-    payload = _b64(json.dumps({"sub": username, "exp": expires_at}).encode("utf-8"))
-    signature = _b64(hmac.new(_get_secret(), payload.encode("ascii"), hashlib.sha256).digest())
-    return f"{payload}.{signature}", expires_at
+    claims = {"sub": username, "exp": expires_at, "jti": secrets.token_urlsafe(12), "scope": "admin"}
+    return _sign(claims), expires_at
 
 
-def verify_token(token: str | None) -> str | None:
-    """Devuelve el usuario si el token es válido y no expiró; si no, None."""
+def create_stream_ticket(username: str, camera_id: str) -> str:
+    claims = {
+        "sub": username,
+        "exp": int(time.time()) + STREAM_TICKET_TTL_SECONDS,
+        "scope": "stream",
+        "cam": camera_id,
+    }
+    return _sign(claims)
+
+
+def _decode(token: str | None) -> dict | None:
+    """Verifica firma, expiración, revocación y que el usuario siga existiendo."""
     if not token or "." not in token:
         return None
     payload, signature = token.rsplit(".", 1)
@@ -101,12 +124,41 @@ def verify_token(token: str | None) -> str | None:
         data = json.loads(_unb64(payload))
     except (ValueError, json.JSONDecodeError):
         return None
-    if data.get("exp", 0) < time.time():
+    if not isinstance(data, dict) or data.get("exp", 0) < time.time():
+        return None
+    if data.get("jti") and data["jti"] in _revoked_tokens:
         return None
     admin = load_admin()
     if not admin or data.get("sub") != admin.get("username"):
         return None
+    return data
+
+
+def verify_token(token: str | None) -> str | None:
+    """Devuelve el usuario si el token de sesión es válido; si no, None.
+    Los pases de video (scope "stream") no sirven como sesión."""
+    data = _decode(token)
+    if not data or data.get("scope", "admin") != "admin":
+        return None
     return data["sub"]
+
+
+def verify_stream_ticket(ticket: str | None, camera_id: str) -> str | None:
+    data = _decode(ticket)
+    if not data or data.get("scope") != "stream" or data.get("cam") != camera_id:
+        return None
+    return data["sub"]
+
+
+def revoke_token(token: str | None) -> None:
+    data = _decode(token)
+    if not data or not data.get("jti"):
+        return
+    now = time.time()
+    for jti, exp in list(_revoked_tokens.items()):
+        if exp < now:
+            del _revoked_tokens[jti]
+    _revoked_tokens[data["jti"]] = data["exp"]
 
 
 # ---------- Login ----------
@@ -177,7 +229,7 @@ def require_admin_or_detector(
     """Acepta la sesión del administrador o la clave del detector."""
     if _is_valid_detector_key(x_detector_key):
         return
-    if authorization and authorization.lower().startswith("bearer ") and verify_token(authorization[7:].strip()):
+    if verify_token(bearer_token(authorization)):
         return
     raise _unauthorized()
 
@@ -190,26 +242,15 @@ def _unauthorized() -> HTTPException:
     )
 
 
+def bearer_token(authorization: str | None) -> str | None:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return None
+
+
 def require_admin(authorization: str | None = Header(default=None)) -> str:
     """Protege un endpoint: exige 'Authorization: Bearer <token>'."""
-    token = None
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-    user = verify_token(token)
-    if not user:
-        raise _unauthorized()
-    return user
-
-
-def require_admin_query(
-    token: str | None = Query(default=None),
-    authorization: str | None = Header(default=None),
-) -> str:
-    """Igual que require_admin, pero acepta también ?token=... (necesario para
-    <img src> del stream MJPEG, que no puede enviar cabeceras)."""
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-    user = verify_token(token)
+    user = verify_token(bearer_token(authorization))
     if not user:
         raise _unauthorized()
     return user

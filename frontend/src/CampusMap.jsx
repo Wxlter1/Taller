@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import AccessibleIcon from './AccessibleIcon'
 import { AREA_TYPES, CAMPUS_AREAS, CAMPUS_MAP } from './campusAreas'
 
 const HIDE_DELAY_MS = 180
@@ -21,6 +22,12 @@ function AreaStats({ area, camera, status }) {
       <div><strong className="free-text">{camera.free_spots}</strong><span>Libres</span></div>
       <div><strong className="occupied-text">{camera.occupied_spots}</strong><span>Ocupadas</span></div>
       <div><strong>{camera.total_spots}</strong><span>Total</span></div>
+      {camera.accessible_spots > 0 && (
+        <p className="campus-card-accessible">
+          <AccessibleIcon className="campus-card-isa" />
+          {camera.accessible_free_spots} de {camera.accessible_spots} para personas con discapacidad libres
+        </p>
+      )}
     </div>
   )
 }
@@ -31,10 +38,12 @@ const STATE_BADGE = {
   none: { label: 'Pronto', className: '' },
 }
 
-function CampusMap({ camerasState, onOpenArea }) {
+function CampusMap({ areas = CAMPUS_AREAS, camerasState, onOpenArea }) {
   const [activeId, setActiveId] = useState(null)
   const hideTimerRef = useRef(null)
-  const activeArea = CAMPUS_AREAS.find((area) => area.id === activeId) ?? null
+  // Las cámaras agregadas sin ubicación aparecen solo en la lista lateral.
+  const mappedAreas = areas.filter((area) => area.x != null && area.y != null)
+  const activeArea = mappedAreas.find((area) => area.id === activeId) ?? null
 
   useEffect(() => () => clearTimeout(hideTimerRef.current), [])
 
@@ -75,7 +84,7 @@ function CampusMap({ camerasState, onOpenArea }) {
           <h3>Plano del campus</h3>
           <p>Pasa el cursor sobre un estacionamiento para ver su resumen y haz clic para abrir su plano de distribución.</p>
         </div>
-        <span className="updated">{CAMPUS_AREAS.length} áreas en el plano</span>
+        <span className="updated">{areas.length} áreas en el plano</span>
       </div>
 
       <div className="campus-layout">
@@ -86,7 +95,7 @@ function CampusMap({ camerasState, onOpenArea }) {
           <img className="campus-image" src={CAMPUS_MAP.src} alt={CAMPUS_MAP.alt} draggable="false" />
           <div className="campus-dim" aria-hidden="true" />
 
-          {CAMPUS_AREAS.map((area) => {
+          {mappedAreas.map((area) => {
             const typeMeta = AREA_TYPES[area.type] ?? AREA_TYPES.parking
             const isActive = activeId === area.id
             const status = areaStatus(area, camerasState)
@@ -145,10 +154,10 @@ function CampusMap({ camerasState, onOpenArea }) {
               <span className="section-kicker">Campus Concepción</span>
               <h4>Estacionamientos</h4>
             </div>
-            <span className="map-count">{CAMPUS_AREAS.length}</span>
+            <span className="map-count">{areas.length}</span>
           </div>
           <div className="campus-area-list">
-            {CAMPUS_AREAS.map((area) => {
+            {areas.map((area) => {
               const typeMeta = AREA_TYPES[area.type] ?? AREA_TYPES.parking
               const status = areaStatus(area, camerasState)
               const camera = camerasState[area.cameraId]

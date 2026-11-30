@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import CampusMap from './CampusMap'
 import LoginModal from './LoginModal'
 import StreamSourcePanel from './StreamSourcePanel'
+import AccessibleIcon from './AccessibleIcon'
+import LiveCameraImage from './LiveCameraImage'
+import CameraSnapshot from './CameraSnapshot'
+import AddCameraPanel from './AddCameraPanel'
+import AuditPanel from './AuditPanel'
 import { CAMPUS_AREAS } from './campusAreas'
 
 const TOKEN_STORAGE_KEY = 'smartparking_admin_token'
@@ -39,6 +44,7 @@ const FILTERS = [
   { key: 'free', label: 'Libres' },
   { key: 'occupied', label: 'Ocupadas' },
   { key: 'leaving', label: 'Liberándose' },
+  { key: 'accessible', label: 'Discapacidad' },
 ]
 
 const DEFAULT_GRID = { cols: 24, rows: 14 }
@@ -253,7 +259,25 @@ function App() {
   const [loginOpen, setLoginOpen] = useState(false)
   const isAdmin = Boolean(authToken && adminUser)
   const [selectedAreaId, setSelectedAreaId] = useState(null)
-  const selectedArea = CAMPUS_AREAS.find((area) => area.id === selectedAreaId) ?? null
+  // Cámaras agregadas desde el panel: se suman a las áreas fijas de campusAreas.js.
+  const [customAreas, setCustomAreas] = useState([])
+  const campusAreas = useMemo(() => [
+    ...CAMPUS_AREAS,
+    ...customAreas.map((camera) => ({
+      id: `cam-${camera.id}`,
+      name: camera.name,
+      shortName: camera.name.replace(/^estacionamiento\s+/i, '').slice(0, 14),
+      sector: 'Campus Concepción',
+      description: 'Disponibilidad de plazas actualizada en tiempo real.',
+      type: 'parking',
+      cameraId: camera.id,
+      x: camera.map?.x ?? null,
+      y: camera.map?.y ?? null,
+      w: 4,
+      h: 7.5,
+    })),
+  ], [customAreas])
+  const selectedArea = campusAreas.find((area) => area.id === selectedAreaId) ?? null
   // Cámara del estacionamiento abierto en el plano de distribución.
   const mapCameraId = selectedArea?.cameraId ?? null
   const parkingSpots = (mapCameraId && camerasState[mapCameraId]?.spots) || EMPTY_SPOTS
@@ -261,6 +285,8 @@ function App() {
   // Vista de cámaras del administrador: null = mosaico con todas; un id = cámara individual.
   const [adminCameras, setAdminCameras] = useState([])
   const [camerasReload, setCamerasReload] = useState(0)
+  const [addingCamera, setAddingCamera] = useState(false)
+  const [cameraNotice, setCameraNotice] = useState('')
   const [selectedCameraId, setSelectedCameraId] = useState(null)
   const selectedCamera = adminCameras.find((camera) => camera.id === selectedCameraId) ?? null
 
@@ -279,6 +305,7 @@ function App() {
   const [cameraZones, setCameraZones] = useState([])
   const [cameraDraft, setCameraDraft] = useState([])
   const [cameraZoneEditing, setCameraZoneEditing] = useState(false)
+  const [draftAccessible, setDraftAccessible] = useState(false)
   const [cameraZonesMsg, setCameraZonesMsg] = useState('')
   const [cameraAspectRatio, setCameraAspectRatio] = useState('16 / 9')
 
@@ -360,6 +387,22 @@ function App() {
     }
   }, [mapCameraId])
 
+  // Áreas de las cámaras agregadas desde el panel. Se vuelven a pedir cuando cambia el
+  // conjunto de cámaras que informa el SSE (se agregó o eliminó una), no cada X segundos.
+  const cameraIdsKey = Object.keys(camerasState).sort().join('|')
+  useEffect(() => {
+    let cancelled = false
+    fetch(`${API_URL}/api/parking/areas`)
+      .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
+      .then((data) => {
+        if (!cancelled) setCustomAreas(data.areas || [])
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [cameraIdsKey])
+
   // Al cargar la página, comprueba si el token guardado sigue siendo válido.
   useEffect(() => {
     if (!authToken || adminUser) return
@@ -390,7 +433,14 @@ function App() {
     setActiveView('camera')
   }
 
-  function handleLogout() {
+  function handleLogout({ notifyServer = true } = {}) {
+    // Invalida el token también en el servidor (si alguien lo copió, deja de servir).
+    if (notifyServer && authToken) {
+      fetch(`${API_URL}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {})
+    }
     writeStoredToken(null)
     setAuthToken(null)
     setAdminUser(null)
@@ -408,7 +458,7 @@ function App() {
       headers: { ...(options.headers || {}), Authorization: `Bearer ${authToken}` },
     })
     if (response.status === 401) {
-      handleLogout()
+      handleLogout({ notifyServer: false })
       setLoginOpen(true)
       throw new Error('Sesión expirada')
     }
@@ -465,6 +515,23 @@ function App() {
     }
   }, [isAdmin, authToken, selectedCameraId])
 
+  async function handleDeleteCamera() {
+    if (!selectedCamera) return
+    const confirmed = window.confirm(
+      `¿Eliminar «${selectedCamera.name}»? Se borran sus plazas, su plano y el video subido. No se puede deshacer.`
+    )
+    if (!confirmed) return
+    try {
+      const response = await adminFetch(`${API_URL}/api/cameras/${selectedCamera.id}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      setCameraNotice(`Se eliminó «${selectedCamera.name}». Su detector se detendrá en unos segundos.`)
+      setSelectedCameraId(null)
+      setCamerasReload((n) => n + 1)
+    } catch (error) {
+      if (error.message !== 'Sesión expirada') setCameraZonesMsg('No se pudo eliminar la cámara.')
+    }
+  }
+
   function handleCameraOverlayClick(event) {
     if (!cameraZoneEditing) return
     const bounds = event.currentTarget.getBoundingClientRect()
@@ -487,10 +554,17 @@ function App() {
     while (usedIds.has(`spot_${nextId}`)) nextId += 1
     setCameraZones((zones) => [
       ...zones,
-      { id: `spot_${nextId}`, points: cameraDraft },
+      { id: `spot_${nextId}`, points: cameraDraft, accessible: draftAccessible },
     ])
     setCameraDraft([])
+    setDraftAccessible(false)
     setCameraZonesMsg('')
+  }
+
+  function toggleZoneAccessible(zoneId) {
+    setCameraZones((zones) => zones.map((zone) => (
+      zone.id === zoneId ? { ...zone, accessible: !zone.accessible } : zone
+    )))
   }
 
   async function handleSaveCameraZones() {
@@ -530,7 +604,9 @@ function App() {
   const filteredSpotIds = useMemo(() => {
     return spotIds.filter((id) => {
       const spot = parkingSpots[id]
-      if (activeFilter !== 'all' && spot.status !== activeFilter) return false
+      if (activeFilter === 'accessible') {
+        if (!spot.accessible) return false
+      } else if (activeFilter !== 'all' && spot.status !== activeFilter) return false
       if (searchTerm && !id.toLowerCase().includes(searchTerm.toLowerCase())) return false
       return true
     })
@@ -813,6 +889,15 @@ function App() {
             <span className="nav-icon">▦</span>
             <span><strong>Plano de distribución</strong><small>Estado y organización</small></span>
           </button>
+          {isAdmin && (
+            <button
+              className={activeView === 'audit' ? 'is-active' : ''}
+              onClick={() => setActiveView('audit')}
+            >
+              <span className="nav-icon">☰</span>
+              <span><strong>Auditoría</strong><small>Registro de acciones</small></span>
+            </button>
+          )}
         </nav>
 
         <div className="sidebar-summary">
@@ -853,9 +938,11 @@ function App() {
         <header className="main-header">
           <div>
             <span className="section-kicker">SmartParking · Campus Concepción</span>
-            <h2>{activeView === 'camera' ? 'Cámaras en vivo' : 'Plano de distribución'}</h2>
+            <h2>{{ camera: 'Cámaras en vivo', audit: 'Auditoría' }[activeView] ?? 'Plano de distribución'}</h2>
             <p>
-              {activeView === 'camera'
+              {activeView === 'audit'
+                ? 'Revisa las acciones administrativas y los intentos de acceso al sistema.'
+                : activeView === 'camera'
                 ? selectedCamera
                   ? `Supervisa ${selectedCamera.name} y delimita sus plazas detectables.`
                   : 'Supervisa todas las cámaras y elige una para delimitar sus plazas.'
@@ -872,12 +959,37 @@ function App() {
           </div>
         </header>
 
+        {isAdmin && activeView === 'audit' && <AuditPanel apiUrl={API_URL} adminFetch={adminFetch} />}
+
         {isAdmin && activeView === 'camera' && !selectedCamera && (
           <section className="camera-panel">
             <div className="camera-panel-head">
               <h3>Todas las cámaras</h3>
-              <span className="updated">{adminCameras.length} cámaras configuradas</span>
+              <div className="camera-panel-actions">
+                <span className="updated">{adminCameras.length} cámaras configuradas</span>
+                {!addingCamera && (
+                  <button className="save-btn" onClick={() => setAddingCamera(true)}>+ Agregar cámara</button>
+                )}
+              </div>
             </div>
+            {addingCamera && (
+              <AddCameraPanel
+                apiUrl={API_URL}
+                authToken={authToken}
+                areas={campusAreas}
+                onCancel={() => setAddingCamera(false)}
+                onUnauthorized={() => {
+                  handleLogout({ notifyServer: false })
+                  setLoginOpen(true)
+                }}
+                onCreated={(camera) => {
+                  setAddingCamera(false)
+                  setCamerasReload((n) => n + 1)
+                  setCameraNotice(`Se agregó «${camera.name}». Su detector se iniciará en unos segundos; luego marca sus plazas.`)
+                }}
+              />
+            )}
+            {cameraNotice && <p className="source-message is-ok" role="status">{cameraNotice}</p>}
             {adminCameras.length === 0 ? (
               <div className="floor-empty">Cargando cámaras...</div>
             ) : (
@@ -904,10 +1016,12 @@ function App() {
                         onClick={() => setSelectedCameraId(camera.id)}
                         aria-label={`Abrir ${camera.name}`}
                       >
-                        <img
+                        <CameraSnapshot
+                          cameraId={camera.id}
+                          apiUrl={API_URL}
+                          adminFetch={adminFetch}
                           className="camera-player"
-                          src={`${API_URL}/api/cameras/${camera.id}/stream?token=${encodeURIComponent(authToken)}`}
-                          alt={`Video de ${camera.name}`}
+                          alt={`Imagen reciente de ${camera.name}`}
                         />
                         {!camera.online && (
                           <span className="camera-offline">
@@ -969,16 +1083,23 @@ function App() {
                   Cámara original
                 </a>
               )}
+              {selectedCamera.origin === 'admin' && (
+                <button className="camera-delete-btn" onClick={handleDeleteCamera}>
+                  Eliminar cámara
+                </button>
+              )}
             </div>
           </div>
           <div
             className={`camera-stage ${cameraZoneEditing ? 'is-editing' : ''}`}
             style={{ aspectRatio: cameraAspectRatio }}
           >
-            <img
+            <LiveCameraImage
               key={selectedCamera.id}
+              cameraId={selectedCamera.id}
+              apiUrl={API_URL}
+              adminFetch={adminFetch}
               className="camera-player"
-              src={`${API_URL}/api/cameras/${selectedCamera.id}/stream?token=${encodeURIComponent(authToken)}`}
               alt={`Video de ${selectedCamera.name} con detecciones y plazas`}
               onLoad={(event) => {
                 const { naturalWidth, naturalHeight } = event.currentTarget
@@ -1021,6 +1142,15 @@ function App() {
             <div className="camera-zone-editor">
               <p>Haz clic en las esquinas de cada plaza (mínimo 3 puntos); dibújalas dentro de la cámara.</p>
               <div className="camera-zone-controls">
+                <label className="accessible-check">
+                  <input
+                    type="checkbox"
+                    checked={draftAccessible}
+                    onChange={(event) => setDraftAccessible(event.target.checked)}
+                  />
+                  <AccessibleIcon className="accessible-check-icon" />
+                  Plaza para personas con discapacidad
+                </label>
                 <button className="save-btn" onClick={handleFinishCameraZone} disabled={cameraDraft.length < 3}>
                   Cerrar plaza ({cameraDraft.length} puntos)
                 </button>
@@ -1030,16 +1160,34 @@ function App() {
                 <button className="save-btn" onClick={handleSaveCameraZones}>
                   Guardar plazas
                 </button>
-                {cameraZones.map((zone) => (
-                  <button
-                    className="camera-zone-remove"
-                    key={zone.id}
-                    onClick={() => setCameraZones((zones) => zones.filter((item) => item.id !== zone.id))}
-                  >
-                    Quitar {zone.id}
-                  </button>
-                ))}
               </div>
+              {cameraZones.length > 0 && (
+                <ul className="camera-zone-list" aria-label="Plazas dibujadas">
+                  {cameraZones.map((zone) => (
+                    <li key={zone.id} className={zone.accessible ? 'is-accessible' : ''}>
+                      <span className="camera-zone-name">
+                        {zone.accessible && <AccessibleIcon className="zone-isa" title="Plaza para personas con discapacidad" />}
+                        {zone.id}
+                      </span>
+                      <button
+                        type="button"
+                        className="camera-zone-toggle"
+                        aria-pressed={Boolean(zone.accessible)}
+                        onClick={() => toggleZoneAccessible(zone.id)}
+                      >
+                        {zone.accessible ? 'Quitar distintivo' : 'Marcar para discapacidad'}
+                      </button>
+                      <button
+                        type="button"
+                        className="camera-zone-remove"
+                        onClick={() => setCameraZones((zones) => zones.filter((item) => item.id !== zone.id))}
+                      >
+                        Quitar
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {cameraZonesMsg && <p className="camera-zones-message">{cameraZonesMsg}</p>}
             </div>
           )}
@@ -1055,6 +1203,7 @@ function App() {
 
         {activeView === 'map' && !selectedArea && (
           <CampusMap
+            areas={campusAreas}
             camerasState={camerasState}
             onOpenArea={(areaId) => {
               setSelectedAreaId(areaId)
@@ -1208,7 +1357,7 @@ function App() {
                       return (
                         <button
                           key={id}
-                          className={`stall-spot opens-${cell.facing} ${selectedSpotId === id ? 'is-active' : ''} ${isFilteredOut ? 'is-filtered-out' : ''} status-${spot.status}`}
+                          className={`stall-spot opens-${cell.facing} ${spot.accessible ? 'is-accessible' : ''} ${selectedSpotId === id ? 'is-active' : ''} ${isFilteredOut ? 'is-filtered-out' : ''} status-${spot.status}`}
                           style={{
                             left: `${(layout.c / gridCols) * 100}%`,
                             top: `${(layout.r / gridRows) * 100}%`,
@@ -1217,9 +1366,10 @@ function App() {
                             '--spot-color': meta.color,
                             '--spot-soft': meta.soft,
                           }}
-                          title={`${id} · ${meta.label}`}
+                          title={`${id} · ${meta.label}${spot.accessible ? ' · Plaza para personas con discapacidad' : ''}`}
                           onClick={() => handleSelectSpot(id)}
                         >
+                          {spot.accessible && <AccessibleIcon className="stall-isa" />}
                           <CarTopView rotation={NOSE_ROTATION[nose]} />
                           <span className="stall-id">{id.replace('spot_', '')}</span>
                         </button>
@@ -1257,6 +1407,11 @@ function App() {
                 <span className="badge" style={{ color: getMeta(selectedSpot.status).color, background: getMeta(selectedSpot.status).soft }}>
                   {getMeta(selectedSpot.status).label}
                 </span>
+                {selectedSpot.accessible && (
+                  <span className="badge badge-accessible">
+                    <AccessibleIcon className="badge-isa" /> Reservada para personas con discapacidad
+                  </span>
+                )}
                 <p>Métrica de confiabilidad: {(selectedSpot.confidence * 100).toFixed(1)}%</p>
               </div>
               <button className="spot-detail-close" onClick={() => setSelectedSpotId(null)}>✕</button>
@@ -1277,6 +1432,15 @@ function App() {
                 <div><strong className="occupied-text">{camerasState[mapCameraId]?.occupied_spots ?? 0}</strong><span>Ocupadas</span></div>
                 <div><strong className="leaving-text">{camerasState[mapCameraId]?.leaving_spots ?? 0}</strong><span>Salida</span></div>
               </div>
+              {(camerasState[mapCameraId]?.accessible_spots ?? 0) > 0 && (
+                <p className="accessible-summary">
+                  <AccessibleIcon className="accessible-summary-icon" />
+                  <span>
+                    <strong>{camerasState[mapCameraId].accessible_free_spots}</strong> de{' '}
+                    {camerasState[mapCameraId].accessible_spots} plazas para personas con discapacidad libres
+                  </span>
+                </p>
+              )}
               <div className="map-list-tools">
                 <input type="text" placeholder="Buscar plaza..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
                 <div className="filter-row">
@@ -1296,7 +1460,10 @@ function App() {
                   return (
                     <button key={id} className={`spot-list-item ${selectedSpotId === id ? 'is-selected' : ''}`} onClick={() => handleSelectSpot(id)}>
                       <span className="dot" style={{ background: meta.color }} />
-                      <span className="spot-list-name">{id}</span>
+                      <span className="spot-list-name">
+                        {id}
+                        {spot.accessible && <AccessibleIcon className="list-isa" title="Plaza para personas con discapacidad" />}
+                      </span>
                       <span className="badge" style={{ color: meta.color, background: meta.soft }}>{meta.label}</span>
                     </button>
                   )
@@ -1312,6 +1479,10 @@ function App() {
             <div className="legend-item"><span className="legend-swatch" style={{ background: 'var(--free)' }} /><span>Libre</span></div>
             <div className="legend-item"><span className="legend-swatch" style={{ background: 'var(--occupied)' }} /><span>Ocupado</span></div>
             <div className="legend-item"><span className="legend-swatch" style={{ background: 'var(--leaving)' }} /><span>Liberándose</span></div>
+            <div className="legend-item">
+              <span className="legend-swatch legend-accessible"><AccessibleIcon /></span>
+              <span>Plaza para personas con discapacidad</span>
+            </div>
             {hasZones && (
               <>
                 <div className="legend-item"><span className="legend-swatch legend-zone-parking" /><span>Estacionamiento</span></div>

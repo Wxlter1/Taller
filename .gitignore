@@ -10,6 +10,10 @@ backend/.auth_secret
 backend/.detector_key
 # Retransmisiones configuradas desde el panel (pueden incluir usuario y contraseña de la cámara).
 backend/camera_sources.json
+backend/custom_cameras.json
+backend/audit_log.jsonl
+# Videos subidos desde el panel de administrador.
+videos/uploads/
 # Variables sensibles (enlaces de cámaras, dominio, claves). Solo se sube la plantilla.
 .env
 .env.*

@@ -11,7 +11,7 @@
       "id": "ac",
       "name": "Estacionamiento AC",
       "stream_url": "${CAMERA_AC_STREAM_URL}",
-      "fallback_video": "videos/oak_20261104_134558.mp4",
+      "fallback_video": "videos/oak_20261104_134558_720p.mp4",
       "watch_url": "${CAMERA_AC_WATCH_URL}"
     }
   ]
