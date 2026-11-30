@@ -15,8 +15,8 @@
   --free-soft: rgba(160, 202, 146, 0.16);
   --occupied: #f19aaa;
   --occupied-soft: rgba(241, 154, 170, 0.16);
-  --leaving: #c7d48b;
-  --leaving-soft: rgba(199, 212, 139, 0.16);
+  --warning: #c7d48b;
+  --warning-soft: rgba(199, 212, 139, 0.16);
 
   --font-display: 'Space Grotesk', sans-serif;
   --font-body: 'Inter', sans-serif;
@@ -100,7 +100,6 @@ button { font-family: var(--font-body); }
 .pill span { font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; }
 .pill-free strong { color: var(--free); }
 .pill-occupied strong { color: var(--occupied); }
-.pill-leaving strong { color: var(--leaving); }
 
 .camera-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 20px 24px 24px; }
 .camera-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
@@ -381,14 +380,6 @@ button { font-family: var(--font-body); }
 .minimap-spot.status-occupied {
   background: rgba(120, 124, 128, 0.35);
 }
-.minimap-spot.status-leaving {
-  background: rgba(251, 191, 36, 0.3);
-  animation: leaving-pulse 1.6s ease-in-out infinite;
-}
-@keyframes leaving-pulse {
-  0%, 100% { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06); }
-  50% { box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.45); }
-}
 .minimap-spot:hover { z-index: 10; border-color: #2f6fed; transform: translate(-50%, -50%) scale(1.12) !important; }
 .minimap-spot.is-active {
   border-color: #2f6fed;
@@ -503,7 +494,7 @@ button { font-family: var(--font-body); }
 .map-status-summary div { display: flex; flex-direction: column; gap: 3px; }
 .map-status-summary strong { font-family: var(--font-display); font-size: 1.45rem; }
 .map-status-summary span { color: var(--text-muted); font-size: 0.66rem; }
-.free-text { color: var(--free); }.occupied-text { color: var(--occupied); }.leaving-text { color: var(--leaving); }
+.free-text { color: var(--free); }.occupied-text { color: var(--occupied); }
 .map-list-tools { display: flex; flex-direction: column; gap: 10px; padding-bottom: 12px; }
 .map-list-tools input { width: 100%; padding: 9px 11px; color: var(--text); background: var(--surface-3); border: 1px solid var(--border); border-radius: 9px; }
 .map-list-tools input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
@@ -557,8 +548,7 @@ body { background: var(--bg); }
 .pill { min-width: 100px; border: 0; border-right: 1px solid #3d3732; border-radius: 0; background: transparent; padding: 14px 18px; }
 .pill:last-child { border-right: 0; }
 .pill strong { font-weight: 400; }
-.pill-free strong { color: var(--free); }.pill-occupied strong { color: var(--occupied); }.pill-leaving strong { color: var(--leaving); }
-.camera-panel, .floor-panel, .legend-panel { background: #1b1917; border-color: #3d3732; border-radius: 10px; box-shadow: none; }
+.pill-free strong { color: var(--free); }.pill-occupied strong { color: var(--occupied); }.camera-panel, .floor-panel, .legend-panel { background: #1b1917; border-color: #3d3732; border-radius: 10px; box-shadow: none; }
 .camera-panel-head h3, .floor-panel-head h3 { font-weight: 500; }
 .camera-panel-head a { color: var(--accent); }
 .camera-stage { border-radius: 3px; background: #0b0a09; border: 1px solid #3d3732; }
@@ -640,8 +630,7 @@ body { background: var(--bg); }
 .stat-pills { gap: 0; border: 0; background: transparent; }
 .pill { min-width: 104px; padding: 16px 20px; border: 0; border-left: 1px solid rgba(187, 199, 198, 0.16); border-radius: 0; background: transparent; }
 .pill strong { color: #fde9ff; font-size: 2rem; font-weight: 500; }
-.pill-free strong { color: var(--free); }.pill-occupied strong { color: #fde9ff; }.pill-leaving strong { color: var(--leaving); }
-.pill span { color: var(--text-muted); letter-spacing: 0.08em; }
+.pill-free strong { color: var(--free); }.pill-occupied strong { color: #fde9ff; }.pill span { color: var(--text-muted); letter-spacing: 0.08em; }
 .camera-panel, .floor-panel, .legend-panel { background: var(--surface); border: 0; border-radius: 16px; box-shadow: none; }
 .camera-panel, .floor-panel { padding: 36px; }
 .camera-panel-head { margin-bottom: 20px; }
@@ -1104,7 +1093,7 @@ body { background: var(--bg); }
   --edge-color: #b9b2a3;
 }
 
-/* Edificio: techo claro con sombra */
+/* Edificio: techo claro con sombra; en 3D se levanta con sus fachadas. */
 .zones-layer .zone-building {
   background-color: var(--plan-building);
   background-image: repeating-linear-gradient(45deg, transparent 0 7px, rgba(93, 100, 108, 0.08) 7px 8px);
@@ -1115,6 +1104,7 @@ body { background: var(--bg); }
 .zones-layer .zone-building.edge-r::after { border-right-width: 3px; }
 .zones-layer .zone-building.edge-b::after { border-bottom-width: 3px; }
 .zones-layer .zone-building.edge-l::after { border-left-width: 3px; }
+.building-facade { display: none; }
 
 /* Fuera del mapa */
 .zones-layer .zone-empty {
@@ -1131,11 +1121,16 @@ body { background: var(--bg); }
   cursor: pointer;
   transition: background 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 }
+.stall-spot { container-type: size; }
 .stall-spot.status-free { background: rgba(110, 180, 90, 0.26); box-shadow: inset 0 0 0 1.5px rgba(80, 150, 65, 0.55); }
-.stall-spot.status-leaving { animation: stall-leaving 1.6s ease-in-out infinite; }
-@keyframes stall-leaving {
-  0%, 100% { background: transparent; }
-  50% { background: rgba(199, 212, 139, 0.4); }
+/* Número de la plaza libre, grande y en el mismo verde de "Libre". */
+.stall-number {
+  position: absolute; inset: 0; z-index: 1;
+  display: grid; place-items: center;
+  font-family: var(--font-display); font-weight: 600; line-height: 1;
+  font-size: clamp(0.6rem, 42cqmin, 2.2rem);
+  color: rgba(60, 130, 50, 0.85);
+  pointer-events: none;
 }
 .stall-spot:hover { z-index: 10; box-shadow: inset 0 0 0 2px #1769aa; }
 .stall-spot.is-active {
@@ -1152,7 +1147,6 @@ body { background: var(--bg); }
 }
 .stall-spot.status-free .car-svg { opacity: 0; transform: scale(0.7); }
 .stall-spot.status-occupied .car-svg { --car-color: #f19aaa; }
-.stall-spot.status-leaving .car-svg { --car-color: #c7d48b; }
 
 .car-body { fill: var(--car-color, #f19aaa); stroke: rgba(0, 0, 0, 0.35); stroke-width: 1.2; }
 .car-mirror { fill: #3b434d; }
@@ -1170,6 +1164,7 @@ body { background: var(--bg); }
   padding: 0 3px; border-radius: 3px;
   white-space: nowrap; pointer-events: none;
 }
+.stall-spot.status-free:not(.is-accessible) .stall-id { display: none; }
 .stall-spot.opens-up .stall-id { bottom: 2px; left: 50%; transform: translateX(-50%); }
 .stall-spot.opens-down .stall-id { top: 2px; left: 50%; transform: translateX(-50%); }
 .stall-spot.opens-left .stall-id { right: 2px; top: 50%; transform: translateY(-50%); }
@@ -1182,9 +1177,95 @@ body { background: var(--bg); }
 .legend-zone-building { background: #eef1f5; box-shadow: inset 0 0 0 2px #5d646c; }
 .legend-zone-empty { background-color: #6a7178; }
 
-@media (prefers-reduced-motion: reduce) {
-  .stall-spot.status-leaving { animation: none; background: rgba(199, 212, 139, 0.4); }
+/* ---------- Visor del plano: girar, mover y hacer zoom (PlanViewport.jsx) ----------
+   Genérico: funciona con cualquier plano dibujado en el editor. El visor recorta el plano,
+   así al girarlo o agrandarlo nunca se encima con la ficha de la plaza ni con la leyenda. */
+.plan-viewport { position: relative; }
+.plan-viewport.is-interactive {
+  overflow: hidden;
+  padding: 28px 16px 44px;
+  border-radius: 14px;
+  background: radial-gradient(ellipse at 50% 40%, rgba(114, 199, 245, 0.08), transparent 70%);
+  touch-action: none;           /* el navegador no desplaza la página mientras se mueve el plano */
+  user-select: none;
+  cursor: grab;
 }
+.plan-viewport.is-interactive.is-dragging { cursor: grabbing; }
+.plan-viewport.is-3d { perspective: 1800px; perspective-origin: 50% 35%; }
+.plan-viewport.is-interactive .minimap-container.has-plan {
+  transform: var(--plan-camera);
+  transform-origin: 50% 50%;
+  transition: transform 0.35s ease;
+}
+.plan-viewport.is-dragging .minimap-container.has-plan { transition: none; }
+.plan-viewport.is-3d .minimap-container.has-plan {
+  transform-style: preserve-3d;
+  overflow: visible; /* overflow: hidden aplanaría el 3D */
+  box-shadow: 0 40px 60px rgba(0, 0, 0, 0.45);
+}
+.plan-viewport.is-3d .zones-layer,
+.plan-viewport.is-3d .zones-layer .zone-building { transform-style: preserve-3d; }
+/* Las plazas quedan apenas sobre el piso, para no "parpadear" con él. */
+.plan-viewport.is-3d .stall-spot,
+.plan-viewport.is-3d .plan-unplaced-note { transform: translateZ(1px); }
+
+/* Edificio en relieve: el techo sube y cada borde exterior baja como un muro. */
+.plan-viewport.is-3d .zones-layer .zone-building { --building-h: 30px; transform: translateZ(var(--building-h)); }
+.plan-viewport.is-3d .building-facade {
+  display: block; position: absolute;
+  backface-visibility: hidden;
+  background:
+    repeating-linear-gradient(90deg, rgba(47, 54, 62, 0.55) 0 2px, transparent 2px 25%),
+    linear-gradient(180deg, #d9dee4 0%, #b9c0c8 100%);
+  box-shadow: inset 0 2px 0 #2f363e;
+}
+.plan-viewport.is-3d .facade-b { left: 0; right: 0; top: 100%; height: var(--building-h); transform-origin: top; transform: rotateX(-90deg); }
+.plan-viewport.is-3d .facade-t { left: 0; right: 0; bottom: 100%; height: var(--building-h); transform-origin: bottom; transform: rotateX(90deg); }
+.plan-viewport.is-3d .facade-r { top: 0; bottom: 0; left: 100%; width: var(--building-h); transform-origin: left; transform: rotateY(90deg);
+  background: repeating-linear-gradient(180deg, rgba(47, 54, 62, 0.55) 0 2px, transparent 2px 25%), linear-gradient(90deg, #cfd5dc 0%, #a9b1ba 100%);
+  box-shadow: inset 2px 0 0 #2f363e; }
+.plan-viewport.is-3d .facade-l { top: 0; bottom: 0; right: 100%; width: var(--building-h); transform-origin: right; transform: rotateY(-90deg);
+  background: repeating-linear-gradient(180deg, rgba(47, 54, 62, 0.55) 0 2px, transparent 2px 25%), linear-gradient(270deg, #cfd5dc 0%, #a9b1ba 100%);
+  box-shadow: inset -2px 0 0 #2f363e; }
+
+/* Controles flotantes del visor */
+.plan-controls {
+  position: absolute; right: 12px; top: 12px; z-index: 20;
+  display: flex; gap: 4px; padding: 4px; border-radius: 10px;
+  background: rgba(7, 26, 50, 0.82); border: 1px solid rgba(174, 211, 239, 0.2);
+  cursor: default;
+}
+.plan-controls button {
+  min-width: 32px; height: 32px; padding: 0 8px; border: 0; border-radius: 7px; cursor: pointer;
+  font-size: 1rem; font-weight: 700; color: #dceeff; background: rgba(26, 75, 118, 0.8);
+}
+.plan-controls button:hover { background: #1769aa; }
+.plan-controls button:focus-visible { outline: 2px solid #72c7f5; outline-offset: 1px; }
+.plan-controls .plan-controls-reset { font-size: 0.74rem; }
+.plan-gesture-hint {
+  position: absolute; left: 50%; bottom: 10px; z-index: 20; margin: 0;
+  transform: translateX(-50%); max-width: calc(100% - 24px);
+  padding: 3px 10px; border-radius: 999px;
+  text-align: center; font-size: 0.72rem; color: #dceeff;
+  background: rgba(7, 26, 50, 0.78); pointer-events: none;
+}
+
+.plan-view-toggle { display: inline-flex; padding: 3px; border-radius: 8px; background: rgba(7, 26, 50, 0.6); border: 1px solid rgba(174, 211, 239, 0.18); }
+.plan-view-toggle button {
+  padding: 6px 12px; border: 0; border-radius: 6px; cursor: pointer;
+  font-size: 0.78rem; font-weight: 600; color: var(--text-muted); background: transparent;
+}
+.plan-view-toggle button.is-active { color: #081a33; background: linear-gradient(90deg, #72c7f5, #b9e9ff); }
+.plan-view-toggle button:focus-visible { outline: 2px solid #72c7f5; outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  .plan-viewport.is-interactive { padding: 52px 6px 40px; }
+  .plan-gesture-hint { font-size: 0.66rem; padding: 0 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plan-viewport.is-interactive .minimap-container.has-plan { transition: none; }
+}
+
 
 /* ---------- Fuente de video (retransmisión externa) ---------- */
 .source-panel {
@@ -1200,7 +1281,7 @@ body { background: var(--bg); }
 .source-status dt { font-size: 0.74rem; color: var(--text-muted); }
 .source-status dd { margin: 0; font-size: 0.88rem; font-weight: 600; color: #dceeff; }
 .source-status dd.is-stream { color: var(--free); }
-.source-status dd.is-video { color: var(--leaving); }
+.source-status dd.is-video { color: var(--warning); }
 .source-status dd.is-offline { color: var(--occupied); }
 
 .source-form { display: flex; flex-direction: column; gap: 16px; }
@@ -1406,6 +1487,34 @@ body { background: var(--bg); }
 .audit-empty { text-align: center; color: var(--text-muted); padding: 28px 14px; }
 .audit-action { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 0.78rem; white-space: nowrap; background: rgba(174, 211, 239, 0.1); }
 .audit-action.is-ok { color: var(--free); background: var(--free-soft); }
-.audit-action.is-warn { color: var(--leaving); background: var(--leaving-soft); }
+.audit-action.is-warn { color: var(--warning); background: var(--warning-soft); }
 .audit-action.is-danger { color: var(--occupied); background: var(--occupied-soft); }
 .audit-more { margin-top: 14px; padding: 9px 16px; border-radius: 8px; }
+
+/* ---------- Administradores ---------- */
+.admins-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; align-items: start; }
+.admins-form {
+  display: flex; flex-direction: column; gap: 14px;
+  padding: 20px; border-radius: 12px;
+  background: #123b63; border: 1px solid rgba(174, 211, 239, 0.16);
+}
+.admins-form h4 { margin: 0; font-family: var(--font-display); font-size: 0.98rem; font-weight: 500; }
+.admins-form input[aria-invalid='true'] { border-color: #f19aaa; }
+.field-hint { font-size: 0.72rem; color: var(--text-muted); }
+.field-hint.is-error { color: #ffd6de; }
+.admins-panel > .source-message { margin-bottom: 16px; }
+.admins-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.admins-actions .mode-toggle { padding: 6px 12px; border-radius: 6px; font-size: 0.78rem; }
+.admins-actions .mode-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+.mode-toggle.is-danger { background: rgba(241, 154, 170, 0.2); color: #ffd6de; border-color: rgba(241, 154, 170, 0.5); }
+.admin-self-tag {
+  margin-left: 8px; padding: 1px 7px; border-radius: 999px;
+  font-size: 0.68rem; font-weight: 600; color: #081a33; background: #72c7f5;
+}
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+@media (max-width: 960px) {
+  .admins-layout { grid-template-columns: minmax(0, 1fr); }
+}

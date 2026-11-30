@@ -24,6 +24,7 @@ from .auth import (
     create_stream_ticket,
     create_token,
     get_detector_key,
+    new_admin_record,
     require_admin,
     require_admin_or_detector,
     require_detector,
@@ -250,6 +251,10 @@ class LoginPayload(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=200)
 
+class NewAdminPayload(BaseModel):
+    username: str = Field(pattern=r"^[A-Za-z0-9_.\-]{3,40}$")
+    password: str = Field(min_length=8, max_length=200)
+
 class CameraSourcePayload(BaseModel):
     # URL vacía = sin retransmisión (solo video de respaldo).
     stream_url: str = Field(default="", max_length=2048)
@@ -300,7 +305,6 @@ def _summarize(spots: Dict[str, dict]) -> dict:
         "total_spots": len(spots),
         "free_spots": sum(1 for s in spots.values() if s["status"] == "free"),
         "occupied_spots": sum(1 for s in spots.values() if s["status"] == "occupied"),
-        "leaving_spots": sum(1 for s in spots.values() if s["status"] == "leaving"),
         "accessible_spots": sum(1 for s in spots.values() if s.get("accessible")),
         "accessible_free_spots": sum(1 for s in spots.values() if s.get("accessible") and s["status"] == "free"),
     }
@@ -355,10 +359,10 @@ def normalize_status(status: str) -> str:
     normalized = str(status).strip().lower()
     if normalized in {"disponible", "free", "libre"}:
         return "free"
-    if normalized in {"ocupado", "occupied", "busy"}:
+    # Un auto que va saliendo sigue ocupando la plaza: los detectores antiguos que
+    # informaban "leaving" se cuentan como ocupado (ya no existe el estado "liberándose").
+    if normalized in {"ocupado", "occupied", "busy", "leaving", "salida", "departing"}:
         return "occupied"
-    if normalized in {"leaving", "salida", "departing"}:
-        return "leaving"
     return normalized
 
 
@@ -474,6 +478,41 @@ def logout(request: Request, authorization: Optional[str] = Header(default=None)
 def current_admin(user: str = Depends(require_admin)):
     """Permite al frontend comprobar si su token sigue siendo válido."""
     return {"username": user}
+
+
+# ---------- Gestión de administradores ----------
+
+def public_admin(admin: dict) -> dict:
+    """Datos de un administrador sin el hash de la contraseña."""
+    return {key: admin.get(key) for key in ("username", "created_at", "created_by")}
+
+@app.get("/api/admins")
+def list_admins(_admin: str = Depends(require_admin)):
+    return {"admins": [public_admin(a) for a in db.list_admins()]}
+
+@app.post("/api/admins", status_code=201)
+def create_admin(payload: NewAdminPayload, request: Request, admin: str = Depends(require_admin)):
+    """Crea otro administrador. La contraseña se guarda solo como hash scrypt."""
+    record = new_admin_record(payload.username, payload.password, admin)
+    try:
+        db.add_admin(record)
+    except db.AdminExistsError:
+        raise HTTPException(status_code=409, detail=f"El usuario '{payload.username}' ya existe.") from None
+    audit(request, admin, "admin_created", payload.username)
+    return {"success": True, "admin": public_admin(record)}
+
+@app.delete("/api/admins/{username}")
+def delete_admin(username: str, request: Request, admin: str = Depends(require_admin)):
+    """Elimina un administrador. Sus sesiones abiertas dejan de valer al instante."""
+    if username == admin:
+        raise HTTPException(status_code=422, detail="No puedes eliminar tu propia cuenta.")
+    if not db.get_admin(username):
+        raise HTTPException(status_code=404, detail=f"No existe el administrador '{username}'.")
+    if db.count_admins() <= 1:
+        raise HTTPException(status_code=422, detail="Debe quedar al menos un administrador.")
+    db.delete_admin(username)
+    audit(request, admin, "admin_deleted", username)
+    return {"success": True}
 
 
 # ---------- Estado público ----------

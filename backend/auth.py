@@ -1,8 +1,10 @@
-"""Autenticación del administrador.
+"""Autenticación de los administradores.
 
-- La contraseña se guarda como hash scrypt (nunca en texto plano) en MongoDB
-  (colección ``admins``) o, si no hay ``MONGO_URI``, en ``backend/admin.json``.
-  Se crea o cambia con:  env\\Scripts\\python.exe -m backend.create_admin
+- Puede haber varios administradores. Cada contraseña se guarda como hash scrypt
+  (nunca en texto plano) en MongoDB (colección ``admins``) o, si no hay ``MONGO_URI``,
+  en ``backend/admin.json``. El primero se crea con:
+      env\\Scripts\\python.exe -m backend.create_admin
+  y los demás desde el panel (Administradores), por un administrador con sesión iniciada.
 - Al iniciar sesión se entrega un token firmado con HMAC-SHA256 que expira
   (por defecto 8 horas). La clave de firma se toma de ``AUTH_SECRET`` o se genera
   una vez y se guarda en ``backend/.auth_secret``.
@@ -19,7 +21,7 @@ from pathlib import Path
 
 from fastapi import Header, HTTPException, status
 
-from .db import ADMIN_FILE, DATA_DIR, load_admin, store_admin
+from .db import DATA_DIR, count_admins, get_admin, store_admin
 
 SECRET_FILE = DATA_DIR / ".auth_secret"
 DETECTOR_KEY_FILE = DATA_DIR / ".detector_key"
@@ -59,8 +61,22 @@ def _verify_password(password: str, stored: dict) -> bool:
     return hmac.compare_digest(digest, expected)
 
 
-def save_admin(username: str, password: str) -> None:
-    store_admin({"username": username, "password": hash_password(password)})
+def save_admin(username: str, password: str, created_by: str | None = None) -> None:
+    store_admin(new_admin_record(username, password, created_by))
+
+
+def new_admin_record(username: str, password: str, created_by: str | None) -> dict:
+    return {
+        "username": username,
+        "password": hash_password(password),
+        "created_at": time.time(),
+        "created_by": created_by,
+    }
+
+
+# Hash de una contraseña cualquiera: se verifica contra él cuando el usuario no existe,
+# para que la respuesta tarde lo mismo y no revele qué usuarios existen.
+_DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 
 # ---------- Tokens ----------
@@ -128,8 +144,8 @@ def _decode(token: str | None) -> dict | None:
         return None
     if data.get("jti") and data["jti"] in _revoked_tokens:
         return None
-    admin = load_admin()
-    if not admin or data.get("sub") != admin.get("username"):
+    # Si el administrador fue eliminado, sus sesiones dejan de valer de inmediato.
+    if not get_admin(data.get("sub")):
         return None
     return data
 
@@ -177,15 +193,14 @@ def _check_lockout(client_ip: str) -> None:
 def authenticate(username: str, password: str, client_ip: str) -> str:
     """Valida las credenciales y devuelve el nombre de usuario, o lanza HTTPException."""
     _check_lockout(client_ip)
-    admin = load_admin()
-    if admin is None:
+    admin = get_admin(username)
+    if admin is None and count_admins() == 0:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="El inicio de sesión no está disponible en este momento.",
         )
-    username_ok = hmac.compare_digest(username.encode("utf-8"), admin["username"].encode("utf-8"))
-    password_ok = _verify_password(password, admin.get("password", {}))
-    if not (username_ok and password_ok):
+    password_ok = _verify_password(password, admin.get("password", {}) if admin else _DUMMY_HASH)
+    if not (admin and password_ok):
         _failed_attempts.setdefault(client_ip, []).append(time.time())
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Usuario o contraseña incorrectos.")
     _failed_attempts.pop(client_ip, None)

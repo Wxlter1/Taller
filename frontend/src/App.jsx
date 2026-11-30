@@ -7,6 +7,8 @@ import LiveCameraImage from './LiveCameraImage'
 import CameraSnapshot from './CameraSnapshot'
 import AddCameraPanel from './AddCameraPanel'
 import AuditPanel from './AuditPanel'
+import AdminsPanel from './AdminsPanel'
+import PlanViewport from './PlanViewport'
 import { CAMPUS_AREAS } from './campusAreas'
 
 const TOKEN_STORAGE_KEY = 'smartparking_admin_token'
@@ -36,14 +38,12 @@ const API_URL = import.meta.env.VITE_API_URL
 const STATUS_META = {
   free: { label: 'Libre', color: 'var(--free)', soft: 'var(--free-soft)' },
   occupied: { label: 'Ocupado', color: 'var(--occupied)', soft: 'var(--occupied-soft)' },
-  leaving: { label: 'Liberándose', color: 'var(--leaving)', soft: 'var(--leaving-soft)' },
 }
 
 const FILTERS = [
   { key: 'all', label: 'Todas' },
   { key: 'free', label: 'Libres' },
   { key: 'occupied', label: 'Ocupadas' },
-  { key: 'leaving', label: 'Liberándose' },
   { key: 'accessible', label: 'Discapacidad' },
 ]
 
@@ -247,7 +247,7 @@ const EMPTY_SPOTS = {}
 function App() {
   // Estado en vivo de cada cámara (llega por SSE): { face: { online, spots, total_spots, ... }, ac: {...} }
   const [camerasState, setCamerasState] = useState({})
-  const [stats, setStats] = useState({ total: 0, free: 0, occupied: 0, leaving: 0 })
+  const [stats, setStats] = useState({ total: 0, free: 0, occupied: 0 })
   const [status, setStatus] = useState('Iniciando sistema...')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
@@ -273,8 +273,8 @@ function App() {
       cameraId: camera.id,
       x: camera.map?.x ?? null,
       y: camera.map?.y ?? null,
-      w: 4,
-      h: 7.5,
+      w: 3,
+      h: 4,
     })),
   ], [customAreas])
   const selectedArea = campusAreas.find((area) => area.id === selectedAreaId) ?? null
@@ -292,6 +292,8 @@ function App() {
 
 
   const [editMode, setEditMode] = useState(false)
+  // Vista del plano de distribución: '3d' (inclinada, con edificios en relieve) o 'flat' (cenital).
+  const [planView, setPlanView] = useState('3d')
   const [gridCols, setGridCols] = useState(DEFAULT_GRID.cols)
   const [gridRows, setGridRows] = useState(DEFAULT_GRID.rows)
   const [cellTypes, setCellTypes] = useState({})       
@@ -331,7 +333,6 @@ function App() {
           total: data.total_spots,
           free: data.free_spots,
           occupied: data.occupied_spots,
-          leaving: data.leaving_spots ?? 0,
         })
         setStatus(`En vivo (SSE): ${data.free_spots} libres / ${data.occupied_spots} ocupados`)
       } catch (err) {
@@ -380,7 +381,10 @@ function App() {
         layoutLoadedRef.current = true
       })
       .catch(() => {
-        if (!cancelled) setLayoutStatusMsg('No se pudo cargar el mapa guardado (¿backend corriendo?).')
+        if (cancelled) return
+        // Sin plano guardado disponible: se muestra el plano por defecto con el diseño actual.
+        setLayoutStatusMsg('No se pudo cargar el mapa guardado (¿backend corriendo?).')
+        setPlanSource('default')
       })
     return () => {
       cancelled = true
@@ -449,6 +453,8 @@ function App() {
     setCameraDraft([])
     setSelectedCameraId(null)
     setActiveView('map')
+    // Los visitantes no pueden pausar: al cerrar sesión se reanuda la actualización en vivo.
+    setAutoRefresh(true)
   }
 
   // fetch con el token del administrador. Si el backend responde 401, la sesión expiró.
@@ -785,6 +791,10 @@ function App() {
                 height: `calc(${100 / gridRows}% + 0.6px)`,
               }}
             >
+              {/* Fachadas de vidrio: en la vista 3D el edificio se levanta y se ven sus muros exteriores. */}
+              {type === 'building' && ['t', 'r', 'b', 'l'].map((side) => (
+                cell.edges?.[side] ? <span key={side} className={`building-facade facade-${side}`} /> : null
+              ))}
               {cell.arrows && (
                 <svg className={`lane-arrows lane-arrows-${cell.lane}`} viewBox="0 0 40 40" aria-hidden="true">
                   <path d="M6 11 L14 5 L14 9 L30 9 L30 13 L14 13 L14 17 Z" />
@@ -898,6 +908,15 @@ function App() {
               <span><strong>Auditoría</strong><small>Registro de acciones</small></span>
             </button>
           )}
+          {isAdmin && (
+            <button
+              className={activeView === 'admins' ? 'is-active' : ''}
+              onClick={() => setActiveView('admins')}
+            >
+              <span className="nav-icon">⚿</span>
+              <span><strong>Administradores</strong><small>Cuentas con acceso</small></span>
+            </button>
+          )}
         </nav>
 
         <div className="sidebar-summary">
@@ -923,24 +942,29 @@ function App() {
           )}
         </div>
 
-        <div className="sidebar-footer">
-          <button
-            className={`refresh-toggle ${autoRefresh ? 'is-on' : 'is-off'}`}
-            onClick={() => setAutoRefresh((value) => !value)}
-          >
-            {autoRefresh ? '⏸ Pausar Stream SSE' : '▶ Reanudar Stream SSE'}
-          </button>
-          <p className="connection-status">{status}</p>
-        </div>
+        {/* Control técnico de la conexión en vivo: solo para administradores. */}
+        {isAdmin && (
+          <div className="sidebar-footer">
+            <button
+              className={`refresh-toggle ${autoRefresh ? 'is-on' : 'is-off'}`}
+              onClick={() => setAutoRefresh((value) => !value)}
+            >
+              {autoRefresh ? '⏸ Pausar actualización en vivo' : '▶ Reanudar actualización en vivo'}
+            </button>
+            <p className="connection-status">{status}</p>
+          </div>
+        )}
       </aside>
 
       <main className="main">
         <header className="main-header">
           <div>
             <span className="section-kicker">SmartParking · Campus Concepción</span>
-            <h2>{{ camera: 'Cámaras en vivo', audit: 'Auditoría' }[activeView] ?? 'Plano de distribución'}</h2>
+            <h2>{{ camera: 'Cámaras en vivo', audit: 'Auditoría', admins: 'Administradores' }[activeView] ?? 'Plano de distribución'}</h2>
             <p>
-              {activeView === 'audit'
+              {activeView === 'admins'
+                ? 'Crea o elimina las cuentas que pueden administrar el sistema.'
+                : activeView === 'audit'
                 ? 'Revisa las acciones administrativas y los intentos de acceso al sistema.'
                 : activeView === 'camera'
                 ? selectedCamera
@@ -955,11 +979,13 @@ function App() {
             <div className="pill"><strong>{stats.total}</strong><span>Total</span></div>
             <div className="pill pill-free"><strong>{stats.free}</strong><span>Libres</span></div>
             <div className="pill pill-occupied"><strong>{stats.occupied}</strong><span>Ocupados</span></div>
-            <div className="pill pill-leaving"><strong>{stats.leaving}</strong><span>Liberándose</span></div>
           </div>
         </header>
 
         {isAdmin && activeView === 'audit' && <AuditPanel apiUrl={API_URL} adminFetch={adminFetch} />}
+        {isAdmin && activeView === 'admins' && (
+          <AdminsPanel apiUrl={API_URL} adminFetch={adminFetch} currentUser={adminUser} />
+        )}
 
         {isAdmin && activeView === 'camera' && !selectedCamera && (
           <section className="camera-panel">
@@ -1243,6 +1269,12 @@ function App() {
             </div>
             <div className="floor-panel-actions">
               <span className="updated">{spotIds.length} plazas detectadas</span>
+              {!editMode && hasZones && (
+                <div className="plan-view-toggle" role="group" aria-label="Tipo de vista del plano">
+                  <button className={planView === '3d' ? 'is-active' : ''} aria-pressed={planView === '3d'} onClick={() => setPlanView('3d')}>Vista 3D</button>
+                  <button className={planView === 'flat' ? 'is-active' : ''} aria-pressed={planView === 'flat'} onClick={() => setPlanView('flat')}>Vista plana</button>
+                </div>
+              )}
               {isAdmin && (
                 <button
                   className={`mode-toggle ${editMode ? 'is-editing' : ''}`}
@@ -1320,9 +1352,15 @@ function App() {
 
           <div className="map-layout">
             <div className="map-canvas-column">
-            {spotIds.length === 0 && !editMode ? (
+            {/* Mientras llega el plano guardado no se dibuja nada provisorio: antes aparecía el
+                dibujo de respaldo antiguo con las plazas en posiciones automáticas. */}
+            {planSource === 'loading' && !editMode ? (
+              <div className="floor-empty" role="status">Cargando plano de distribución...</div>
+            ) : spotIds.length === 0 && !editMode ? (
               <div className="floor-empty">Esperando transmisión de la cámara de seguridad...</div>
             ) : (
+              // El editor trabaja sin cámara (vista plana fija): pintar celdas girando el plano sería impreciso.
+              <PlanViewport mode={planView} enabled={hasZones && !editMode}>
               <div
                 className={`minimap-container ${editMode ? 'is-editing' : ''} ${hasZones ? 'has-plan' : ''}`}
                 style={hasZones ? { '--plan-ratio': `${gridCols} / ${gridRows}` } : undefined}
@@ -1370,6 +1408,9 @@ function App() {
                           onClick={() => handleSelectSpot(id)}
                         >
                           {spot.accessible && <AccessibleIcon className="stall-isa" />}
+                          {spot.status === 'free' && !spot.accessible && (
+                            <span className="stall-number">{id.replace('spot_', '')}</span>
+                          )}
                           <CarTopView rotation={NOSE_ROTATION[nose]} />
                           <span className="stall-id">{id.replace('spot_', '')}</span>
                         </button>
@@ -1397,6 +1438,7 @@ function App() {
                 </>
               )}
               </div>
+              </PlanViewport>
             )}
 
             {selectedSpot && !editMode && (
@@ -1430,7 +1472,7 @@ function App() {
               <div className="map-status-summary">
                 <div><strong className="free-text">{camerasState[mapCameraId]?.free_spots ?? 0}</strong><span>Libres</span></div>
                 <div><strong className="occupied-text">{camerasState[mapCameraId]?.occupied_spots ?? 0}</strong><span>Ocupadas</span></div>
-                <div><strong className="leaving-text">{camerasState[mapCameraId]?.leaving_spots ?? 0}</strong><span>Salida</span></div>
+                <div><strong>{camerasState[mapCameraId]?.total_spots ?? 0}</strong><span>Total</span></div>
               </div>
               {(camerasState[mapCameraId]?.accessible_spots ?? 0) > 0 && (
                 <p className="accessible-summary">
@@ -1478,7 +1520,6 @@ function App() {
           <div className="legend-items">
             <div className="legend-item"><span className="legend-swatch" style={{ background: 'var(--free)' }} /><span>Libre</span></div>
             <div className="legend-item"><span className="legend-swatch" style={{ background: 'var(--occupied)' }} /><span>Ocupado</span></div>
-            <div className="legend-item"><span className="legend-swatch" style={{ background: 'var(--leaving)' }} /><span>Liberándose</span></div>
             <div className="legend-item">
               <span className="legend-swatch legend-accessible"><AccessibleIcon /></span>
               <span>Plaza para personas con discapacidad</span>

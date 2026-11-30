@@ -16,6 +16,8 @@ const ACTIONS = {
   camera_created: { label: 'Cámara agregada', tone: 'ok' },
   camera_updated: { label: 'Cámara editada', tone: 'neutral' },
   camera_deleted: { label: 'Cámara eliminada', tone: 'danger' },
+  admin_created: { label: 'Administrador creado', tone: 'ok' },
+  admin_deleted: { label: 'Administrador eliminado', tone: 'danger' },
 }
 
 const PAGE_SIZE = 50

@@ -13,10 +13,12 @@
 //   type  → 'parking' por ahora; queda preparado para otros tipos en el futuro
 //           (por ejemplo 'bicicletero', 'acceso', 'edificio').
 
+// Imagen de 1200 × 896 px: un punto (px, py) de la imagen está en
+// x = px / 12, y = py / 8.96 (en %).
 export const CAMPUS_MAP = {
-  src: '/assets/plano-campus.jpg',
-  width: 442,
-  height: 234,
+  src: '/assets/plano-campus.png',
+  width: 1200,
+  height: 896,
   alt: 'Plano del Campus Concepción de la Universidad del Bío-Bío',
 }
 
@@ -33,10 +35,10 @@ export const CAMPUS_AREAS = [
     description: 'Disponibilidad de plazas actualizada en tiempo real.',
     type: 'parking',
     cameraId: 'face',
-    x: 57.5,
-    y: 25,
-    w: 4,
-    h: 7.5,
+    x: 65.7, // estacionamiento norte junto a la calle oriente (788, 315 px)
+    y: 35.2,
+    w: 3,
+    h: 4,
   },
   {
     id: 'estacionamiento-2',
@@ -46,9 +48,9 @@ export const CAMPUS_AREAS = [
     description: 'Disponibilidad de plazas actualizada en tiempo real.',
     type: 'parking',
     cameraId: 'ac',
-    x: 56.8,
-    y: 37.3,
-    w: 4,
-    h: 7.5,
+    x: 65.4, // estacionamiento sur junto a la calle oriente (785, 392 px)
+    y: 43.8,
+    w: 3,
+    h: 4,
   },
 ]

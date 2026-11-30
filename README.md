@@ -142,7 +142,7 @@ Los procesos siguen en segundo plano al cerrar Termius; los registros están en 
 
 ### Seguridad
 
-- **Administrador:** la contraseña se guarda cifrada en `backend/admin.json`; la sesión dura 8 horas.
+- **Administradores:** puede haber varios. El primero se crea con `python -m backend.create_admin` (también sirve para cambiar una contraseña olvidada); los demás, desde el panel, en la sección **Administradores**. Se guardan en MongoDB (colección `admins`) o, sin `MONGO_URI`, en `backend/admin.json`, siempre con la contraseña cifrada (scrypt). Al eliminar una cuenta, sus sesiones dejan de valer al instante. La sesión dura 8 horas.
 - **Detector:** el backend genera una clave en `backend/.detector_key` y solo acepta estados de plazas y frames que la incluyan. El detector la lee automáticamente porque corre en el mismo servidor. Si se ejecuta en otro equipo, copia el contenido de ese archivo a la variable `DETECTOR_API_KEY` del detector.
 - `admin.json`, `.auth_secret`, `.detector_key` y `.env` no se suben al repositorio.
 
@@ -152,7 +152,8 @@ Los procesos siguen en segundo plano al cerrar Termius; los registros están en 
 |-------|--------|------------|
 | 🟢 | **free** | Libre disponible |
 | 🔴 | **occupied** | Ocupado por vehículo |
-| 🟡 | **leaving** | Se está liberando (auto saliendo) |
+
+Si un detector antiguo envía `leaving`, el backend lo cuenta como ocupado.
 
 ## Flujo de Datos
 

@@ -1,7 +1,7 @@
 """Persistencia de SmartParking en MongoDB, con respaldo en archivos JSON.
 
 Si ``MONGO_URI`` está definida (en .env), los datos se guardan en MongoDB:
-  - admins        -> cuenta del administrador        {_id: "admin", username, password}
+  - admins        -> cuentas de administrador        {username (único), password, created_at, created_by}
   - camera_zones  -> plazas dibujadas por cámara     {_id: <camera_id>, zones: [...]}
   - layouts       -> mapa de distribución por cámara {_id: <camera_id>, layout, cells, grid}
   - camera_sources -> fuente de video elegida por el administrador
@@ -101,20 +101,79 @@ def _layouts_from_file(default_camera_id: str) -> dict:
     return data.get("cameras", {}) if isinstance(data, dict) else {}
 
 
-# ---------- Administrador ----------
+# ---------- Administradores ----------
+# Cada administrador es un documento {username, password (hash scrypt), created_at, created_by}.
+# El nombre de usuario es único. admin.json antiguo (un solo objeto) se lee como lista de uno.
 
-def load_admin() -> dict | None:
+class AdminExistsError(Exception):
+    pass
+
+
+def _admins_from_file() -> list[dict]:
+    data = _read_json(ADMIN_FILE, [])
+    if isinstance(data, dict):
+        return [data] if data.get("username") else []
+    return [a for a in data if isinstance(a, dict) and a.get("username")] if isinstance(data, list) else []
+
+
+def list_admins() -> list[dict]:
+    """Todos los administradores (con el hash de la contraseña: no enviar tal cual al navegador)."""
     if use_mongo():
-        doc = get_db().admins.find_one({"_id": "admin"}, {"_id": 0})
-        return doc or None
-    return _read_json(ADMIN_FILE, None)
+        return list(get_db().admins.find({}, {"_id": 0}).sort("created_at", 1))
+    return _admins_from_file()
+
+
+def get_admin(username: str) -> dict | None:
+    if not username:
+        return None
+    if use_mongo():
+        return get_db().admins.find_one({"username": username}, {"_id": 0})
+    return next((a for a in _admins_from_file() if a["username"] == username), None)
+
+
+def count_admins() -> int:
+    if use_mongo():
+        return get_db().admins.count_documents({})
+    return len(_admins_from_file())
 
 
 def store_admin(data: dict) -> None:
+    """Crea o reemplaza un administrador (lo usa el script create_admin)."""
     if use_mongo():
-        get_db().admins.replace_one({"_id": "admin"}, data, upsert=True)
-    else:
-        _write_json(ADMIN_FILE, data)
+        get_db().admins.replace_one({"username": data["username"]}, data, upsert=True)
+        return
+    admins = [a for a in _admins_from_file() if a["username"] != data["username"]]
+    admins.append(data)
+    _write_json(ADMIN_FILE, admins)
+
+
+def add_admin(data: dict) -> None:
+    """Crea un administrador nuevo. Lanza AdminExistsError si el usuario ya existe."""
+    if use_mongo():
+        from pymongo.errors import DuplicateKeyError
+
+        try:
+            # El índice único de "username" (ensure_indexes) impide duplicados.
+            get_db().admins.insert_one(dict(data))
+        except DuplicateKeyError:
+            raise AdminExistsError(data["username"]) from None
+        return
+    admins = _admins_from_file()
+    if any(a["username"] == data["username"] for a in admins):
+        raise AdminExistsError(data["username"])
+    admins.append(data)
+    _write_json(ADMIN_FILE, admins)
+
+
+def delete_admin(username: str) -> bool:
+    if use_mongo():
+        return get_db().admins.delete_one({"username": username}).deleted_count > 0
+    admins = _admins_from_file()
+    remaining = [a for a in admins if a["username"] != username]
+    if len(remaining) == len(admins):
+        return False
+    _write_json(ADMIN_FILE, remaining)
+    return True
 
 
 # ---------- Zonas de cámara ----------
@@ -263,6 +322,7 @@ def ensure_indexes() -> None:
     if use_mongo():
         get_db().audit_log.create_index([("ts", -1)])
         get_db().audit_log.create_index([("action", 1), ("ts", -1)])
+        get_db().admins.create_index("username", unique=True)
 
 
 # ---------- Migración inicial ----------
@@ -273,10 +333,11 @@ def migrate_json_to_mongo(default_camera_id: str) -> None:
         return
     db = get_db()
 
-    admin = _read_json(ADMIN_FILE, None)
-    if admin and db.admins.count_documents({}) == 0:
-        db.admins.replace_one({"_id": "admin"}, admin, upsert=True)
-        print("MongoDB: administrador migrado desde admin.json.", flush=True)
+    admins = _admins_from_file()
+    if admins and db.admins.count_documents({}) == 0:
+        for admin in admins:
+            db.admins.replace_one({"username": admin["username"]}, admin, upsert=True)
+        print(f"MongoDB: {len(admins)} administrador(es) migrado(s) desde admin.json.", flush=True)
 
     if db.camera_zones.count_documents({}) == 0:
         zones = _zones_from_file(default_camera_id)
