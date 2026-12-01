@@ -165,7 +165,11 @@ def accessible_spots(camera_id: str) -> set:
 # ---------- Persistencia (zonas y mapas, por cámara): ver backend/db.py ----------
 
 EMPTY_LAYOUT = {"layout": {}, "cells": {}, "grid": {"cols": 24, "rows": 14}}
-CELL_TYPES = {"parking", "street", "sidewalk", "building", "green", "water", "empty", "spot"}
+CELL_TYPES = {
+    "parking", "street", "sidewalk", "building", "empty", "spot",
+    # Suelos y entorno (para reconocer el lugar en el plano)
+    "concrete", "dirt", "gravel", "green", "trees", "water",
+}
 ID_PATTERN = r"^[A-Za-z0-9_\-]{1,40}$"
 
 
@@ -831,11 +835,15 @@ def save_layout(camera_id: str, payload: LayoutPayload, request: Request, admin:
         if not re.fullmatch(ID_PATTERN, spot_id):
             raise HTTPException(status_code=422, detail=f"Id de plaza inválido: {spot_id!r}")
         # Solo se guardan las coordenadas numéricas conocidas (nada de campos arbitrarios).
+        # w/h: casillas que ocupa la plaza (columnas × filas); sin ellos, 1×1.
         layout[spot_id] = {
             key: float(position[key]) if key in {"x", "y", "rotate"} else int(position[key])
-            for key in ("x", "y", "rotate", "r", "c")
+            for key in ("x", "y", "rotate", "r", "c", "w", "h")
             if isinstance(position.get(key), (int, float))
         }
+        for key in ("w", "h"):
+            if key in layout[spot_id] and not 1 <= layout[spot_id][key] <= 6:
+                raise HTTPException(status_code=422, detail=f"Tamaño de plaza inválido para {spot_id!r}.")
     db.save_layout(camera_id, {
         "layout": layout,
         "cells": payload.cells,

@@ -9,6 +9,7 @@ import AddCameraPanel from './AddCameraPanel'
 import AuditPanel from './AuditPanel'
 import AdminsPanel from './AdminsPanel'
 import PlanViewport from './PlanViewport'
+import { codeOf, errorText } from './errorCodes'
 import { CAMPUS_AREAS } from './campusAreas'
 
 const TOKEN_STORAGE_KEY = 'smartparking_admin_token'
@@ -50,18 +51,27 @@ const FILTERS = [
 const DEFAULT_GRID = { cols: 24, rows: 14 }
 
 
+// Tipos de celda del plano. El orden define el orden de la paleta del editor y de la leyenda.
+// Celdas vecinas del mismo tipo se dibujan como un solo bloque (una calle de 2 filas es UNA
+// calle ancha; varios edificios contiguos, un solo edificio).
 const ZONE_META = {
-  parking: { label: 'Área de estacionamiento', icon: '▩' },
-  street: { label: 'Calle', icon: '▦' },
-  sidewalk: { label: 'Vereda', icon: '▤' },
-  building: { label: 'Edificio', icon: '⌂' },
-  green: { label: 'Área verde', icon: '♣' },
-  water: { label: 'Estero', icon: '≈' },
-  empty: { label: 'Fuera del mapa', icon: '◻' },
+  parking: { label: 'Área de estacionamiento', group: 'Estacionamiento' },
+  street: { label: 'Calle', group: 'Vías' },
+  sidewalk: { label: 'Vereda', group: 'Vías' },
+  concrete: { label: 'Cemento / explanada', group: 'Suelos' },
+  dirt: { label: 'Tierra', group: 'Suelos' },
+  gravel: { label: 'Ripio / piedras', group: 'Suelos' },
+  green: { label: 'Pasto', group: 'Áreas verdes' },
+  trees: { label: 'Árboles', group: 'Áreas verdes' },
+  water: { label: 'Agua / estero', group: 'Áreas verdes' },
+  building: { label: 'Edificio', group: 'Estructuras' },
+  empty: { label: 'Fuera del mapa', group: 'Estructuras' },
 }
 
+const ZONE_GROUPS = [...new Set(Object.values(ZONE_META).map((meta) => meta.group))]
 
-const BLOCKING_ZONES = ['street', 'sidewalk', 'building', 'green', 'water', 'empty']
+// Las plazas solo se ubican sobre "Área de estacionamiento".
+const BLOCKING_ZONES = Object.keys(ZONE_META).filter((type) => type !== 'parking')
 
 function getMeta(status) {
   return STATUS_META[status] ?? STATUS_META.free
@@ -117,9 +127,33 @@ function computeScene(cellTypes, rows, cols) {
       const t = typeAt(r + dr * step, c + dc * step)
       if (t === undefined && (r + dr * step < 0 || c + dc * step < 0 || r + dr * step >= rows || c + dc * step >= cols)) return Infinity
       if (t === 'street') return step
-      if (t === 'building' || t === 'green' || t === 'water') return Infinity
+      if (t === 'building' || t === 'green' || t === 'trees' || t === 'water') return Infinity
     }
     return Infinity
+  }
+
+  // Calles: largo del tramo continuo en cada dirección, para cada celda de calle.
+  const streetRuns = {}
+  const runOf = (r, c, dr, dc) => {
+    let n = 0
+    while (typeAt(r + dr * (n + 1), c + dc * (n + 1)) === 'street') n++
+    return n
+  }
+  Object.entries(cellTypes).forEach(([key, type]) => {
+    if (type !== 'street') return
+    const [r, c] = key.split('-').map(Number)
+    const left = runOf(r, c, 0, -1)
+    const right = runOf(r, c, 0, 1)
+    const up = runOf(r, c, -1, 0)
+    const down = runOf(r, c, 1, 0)
+    streetRuns[key] = { left, up, hLen: left + right + 1, vLen: up + down + 1 }
+  })
+  // Ancho "normal" de una calle = el valor más repetido a lo largo del tramo. Donde la calle
+  // es más ancha que eso, otra calle la cruza: es una intersección.
+  const typicalWidth = (values) => {
+    const counts = {}
+    values.forEach((v) => { counts[v] = (counts[v] || 0) + 1 })
+    return Number(Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0])
   }
 
   Object.entries(cellTypes).forEach(([key, type]) => {
@@ -133,11 +167,43 @@ function computeScene(cellTypes, rows, cols) {
     const cell = { edges }
 
     if (type === 'street') {
-      const horiz = !edges.l || !edges.r
-      const vert = !edges.t || !edges.b
-      cell.lane = horiz && vert ? 'x' : vert ? 'v' : 'h'
-      cell.arrows = (cell.lane === 'h' && c % 6 === 3) || (cell.lane === 'v' && r % 5 === 2)
+      // La calle se analiza como bloque, no celda por celda: una calle de 2 o más filas
+      // lleva UNA línea central (entre las pistas) y no una por fila.
+      const { left, up, hLen, vLen } = streetRuns[key]
+      cell.lane = hLen > vLen ? 'h' : vLen > hLen ? 'v' : 'x' // 'x': cruce o plaza de calle
+      if (cell.lane === 'h') {
+        const widths = []
+        for (let cc = c - left; cc < c - left + hLen; cc++) widths.push(streetRuns[`${r}-${cc}`].vLen)
+        if (vLen > typicalWidth(widths)) cell.lane = 'x'
+      } else if (cell.lane === 'v') {
+        const widths = []
+        for (let rr = r - up; rr < r - up + vLen; rr++) widths.push(streetRuns[`${rr}-${c}`].hLen)
+        if (hLen > typicalWidth(widths)) cell.lane = 'x'
+      }
+      if (cell.lane !== 'x') {
+        const width = cell.lane === 'h' ? vLen : hLen   // ancho de la calzada (en celdas)
+        const pos = cell.lane === 'h' ? up : left       // en qué pista está esta celda
+        const half = width / 2
+        // Línea central: en medio de la celda central (ancho impar) o en el borde entre
+        // las dos pistas centrales (ancho par).
+        if (width % 2 === 1 && pos === (width - 1) / 2) cell.lineAt = 50
+        else if (width % 2 === 0 && pos === half - 1) cell.lineAt = 100
+        const along = cell.lane === 'h' ? c % 6 === 3 : r % 5 === 2
+        if (along) {
+          // Pistas junto a la línea central (con ancho impar, la celda central lleva la línea).
+          const upperLane = width % 2 === 0 ? half - 1 : (width - 1) / 2 - 1
+          const lowerLane = width % 2 === 0 ? half : (width - 1) / 2 + 1
+          if (width === 1) cell.arrow = 'both'
+          // Tránsito por la derecha: en una calle horizontal la pista de abajo va hacia la
+          // derecha; en una vertical, la pista derecha va hacia arriba.
+          else if (pos === upperLane) cell.arrow = cell.lane === 'h' ? 'left' : 'down'
+          else if (pos === lowerLane) cell.arrow = cell.lane === 'h' ? 'right' : 'up'
+        }
+      }
     }
+
+    // Árboles y texturas: una variante por celda para que un bloque no se vea repetido.
+    cell.variant = (r * 7 + c * 3) % 3
 
     if (type === 'parking') {
       const block = blocks[blockOf[key]]
@@ -210,15 +276,38 @@ function buildDefaultPlan(spotIdList) {
   return { cells, layout, grid: { cols, rows } }
 }
 
+// Una plaza ocupa w columnas × h filas desde (r, c). Las antiguas no tienen w/h: 1×1.
+function spotRect(pos) {
+  return { r: pos.r, c: pos.c, w: pos.w || 1, h: pos.h || 1 }
+}
+
+function rectContains(rect, r, c) {
+  return rect.r !== undefined && r >= rect.r && r < rect.r + rect.h && c >= rect.c && c < rect.c + rect.w
+}
+
+function rectsOverlap(a, b) {
+  return a.r !== undefined && a.r < b.r + b.h && b.r < a.r + a.h && a.c < b.c + b.w && b.c < a.c + a.w
+}
+
+// Tamaños de plaza que ofrece el editor (columnas × filas).
+const SPOT_SIZES = [
+  { w: 1, h: 1 }, { w: 1, h: 2 }, { w: 2, h: 1 }, { w: 2, h: 2 },
+  { w: 1, h: 3 }, { w: 3, h: 1 }, { w: 2, h: 3 }, { w: 3, h: 2 },
+]
+
 function edgeClasses(edges) {
   if (!edges) return ''
   return Object.entries(edges).filter(([, on]) => on).map(([side]) => `edge-${side}`).join(' ')
 }
 
 // Auto visto desde arriba (frente hacia arriba); el color llega por --car-color.
-function CarTopView({ rotation = 0 }) {
+// shape "fit": la plaza es rectangular (p. ej. 1×2), así que se recorta el lienzo al
+// tamaño del auto para que lo llene en vez de verse pequeño en el centro.
+function CarTopView({ rotation = 0, shape = 'square' }) {
+  const vertical = rotation % 180 === 0
+  const viewBox = shape === 'fit' ? (vertical ? '18 0 44 80' : '0 18 80 44') : '0 0 80 80'
   return (
-    <svg className="car-svg" viewBox="0 0 80 80" aria-hidden="true">
+    <svg className="car-svg" viewBox={viewBox} aria-hidden="true">
       <g transform={`rotate(${rotation} 40 40) translate(21 3) scale(0.95 0.925)`}>
       <rect x="0.5" y="22" width="4" height="7" rx="2" className="car-mirror" />
       <rect x="35.5" y="22" width="4" height="7" rx="2" className="car-mirror" />
@@ -236,6 +325,51 @@ function CarTopView({ rotation = 0 }) {
   )
 }
 
+// Auto en 3D (solo en la vista 3D): se arma con capas apiladas a distintas alturas, como una
+// maqueta. Sombra en el piso → costados de la carrocería → capó y luces → cabina de vidrio → techo.
+// Usa la misma silueta y colores que CarTopView, así se ve igual desde arriba.
+const CAR_BODY_PATH = 'M14 2 h12 a11 11 0 0 1 11 11 v54 a11 11 0 0 1 -11 11 h-12 a11 11 0 0 1 -11 -11 v-54 a11 11 0 0 1 11 -11z'
+const CAR_CABIN_PATH = 'M9 26 Q20 19 31 26 L32 68 Q20 72 8 68 Z'
+const BODY_SIDE_LAYERS = [1, 2, 3, 4, 5]
+const CABIN_SIDE_LAYERS = [7, 8, 9]
+
+function Car3D({ rotation = 0, shape = 'square' }) {
+  const vertical = rotation % 180 === 0
+  const viewBox = shape === 'fit' ? (vertical ? '18 0 44 80' : '0 18 80 44') : '0 0 80 80'
+  const transform = `rotate(${rotation} 40 40) translate(21 3) scale(0.95 0.925)`
+  const layer = (key, className, z, children) => (
+    <svg key={key} className={`car-layer ${className}`} viewBox={viewBox} style={{ '--z': z }} aria-hidden="true">
+      <g transform={transform}>{children}</g>
+    </svg>
+  )
+  return (
+    <span className="car-model" aria-hidden="true">
+      {layer('shadow', 'car-shadow', 0, <path d={CAR_BODY_PATH} />)}
+      {BODY_SIDE_LAYERS.map((z) => layer(`side-${z}`, 'car-side', z, <path d={CAR_BODY_PATH} />))}
+      {layer('body', 'car-top', 6, (
+        <>
+          <rect x="0.5" y="22" width="4" height="7" rx="2" className="car-mirror" />
+          <rect x="35.5" y="22" width="4" height="7" rx="2" className="car-mirror" />
+          <path d={CAR_BODY_PATH} className="car-body" />
+          <path d="M9 4.5 h22 a8 8 0 0 1 4 3 v6 h-30 v-6 a8 8 0 0 1 4-3z" className="car-hood-shine" />
+          <rect x="7" y="4" width="7" height="3" rx="1.5" className="car-light" />
+          <rect x="26" y="4" width="7" height="3" rx="1.5" className="car-light" />
+          <rect x="7" y="73.5" width="6" height="2.5" rx="1.2" className="car-tail" />
+          <rect x="27" y="73.5" width="6" height="2.5" rx="1.2" className="car-tail" />
+        </>
+      ))}
+      {CABIN_SIDE_LAYERS.map((z) => layer(`cabin-${z}`, 'car-cabin-side', z, <path d={CAR_CABIN_PATH} />))}
+      {layer('roof', 'car-roof-top', 10, (
+        <>
+          <path d={CAR_CABIN_PATH} className="car-glass" />
+          <rect x="10" y="38" width="20" height="20" rx="4" className="car-body car-roof-panel" />
+          <rect x="10" y="38" width="20" height="20" rx="4" className="car-roof" />
+        </>
+      ))}
+    </span>
+  )
+}
+
 const SOURCE_META = {
   stream: { label: 'Retransmisión en vivo', className: 'is-stream' },
   video: { label: 'Video de respaldo', className: 'is-video' },
@@ -248,7 +382,6 @@ function App() {
   // Estado en vivo de cada cámara (llega por SSE): { face: { online, spots, total_spots, ... }, ac: {...} }
   const [camerasState, setCamerasState] = useState({})
   const [stats, setStats] = useState({ total: 0, free: 0, occupied: 0 })
-  const [status, setStatus] = useState('Iniciando sistema...')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [activeFilter, setActiveFilter] = useState('all')
@@ -299,9 +432,23 @@ function App() {
   const [cellTypes, setCellTypes] = useState({})       
   const [mapLayout, setMapLayout] = useState({})        
   const [brush, setBrush] = useState('spot')            
-  const [manualSpotId, setManualSpotId] = useState('')  
+  const [manualSpotId, setManualSpotId] = useState('')
+  // Tamaño de la próxima plaza a ubicar, en casillas (columnas × filas).
+  const [spotSize, setSpotSize] = useState({ w: 1, h: 1 })
+  const [hoverCell, setHoverCell] = useState(null)
   const [layoutStatusMsg, setLayoutStatusMsg] = useState('')
   const layoutLoadedRef = useRef(false)
+  // Celda por la que va el pincel mientras se pinta arrastrando (null = no se está pintando).
+  const paintingRef = useRef(null)
+  useEffect(() => {
+    const stop = () => { paintingRef.current = null }
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    return () => {
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+    }
+  }, [])
   // 'loading' | 'saved' (grilla guardada) | 'default' (sin grilla: plano por defecto) | 'custom' (editado sin guardar)
   const [planSource, setPlanSource] = useState('loading')
   const [cameraZones, setCameraZones] = useState([])
@@ -312,18 +459,11 @@ function App() {
   const [cameraAspectRatio, setCameraAspectRatio] = useState('16 / 9')
 
   
+  // Estado en vivo por SSE. (El detalle de la conexión ya no se muestra en pantalla: queda en la consola.)
   useEffect(() => {
-    if (!autoRefresh) {
-      setStatus('Monitoreo en tiempo real pausado.')
-      return
-    }
+    if (!autoRefresh) return undefined
 
-    setStatus('Conectando al flujo SSE en tiempo real...')
     const eventSource = new EventSource(`${API_URL}/api/parking/stream`)
-
-    eventSource.onopen = () => {
-      setStatus('Conexión SSE establecida. Escuchando cambios...')
-    }
 
     eventSource.onmessage = (event) => {
       try {
@@ -334,15 +474,14 @@ function App() {
           free: data.free_spots,
           occupied: data.occupied_spots,
         })
-        setStatus(`En vivo (SSE): ${data.free_spots} libres / ${data.occupied_spots} ocupados`)
       } catch (err) {
         console.error('Error procesando el flujo SSE:', err)
       }
     }
 
     eventSource.onerror = (error) => {
-      console.error('Error de conexión SSE:', error)
-      setStatus('Canal desconectado. Reconectando de forma automática...')
+      // EventSource se reconecta solo.
+      console.error('Error de conexión SSE (se reintenta automáticamente):', error)
     }
 
     return () => {
@@ -380,10 +519,11 @@ function App() {
         setPlanSource(Object.keys(normalizedCells).length > 0 ? 'saved' : 'default')
         layoutLoadedRef.current = true
       })
-      .catch(() => {
+      .catch((reason) => {
         if (cancelled) return
         // Sin plano guardado disponible: se muestra el plano por defecto con el diseño actual.
-        setLayoutStatusMsg('No se pudo cargar el mapa guardado (¿backend corriendo?).')
+        console.error('Error cargando el plano de distribución:', reason)
+        setLayoutStatusMsg(errorText('cargar el mapa guardado', codeOf(reason)))
         setPlanSource('default')
       })
     return () => {
@@ -581,13 +721,14 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ zones: cameraZones }),
       })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      if (!response.ok) throw response.status
       setCameraDraft([])
       setCameraZoneEditing(false)
       setCameraZonesMsg(`Se guardaron ${cameraZones.length} plazas. El detector las actualizará en unos segundos.`)
     } catch (error) {
+      if (error?.message === 'Sesión expirada') return
       console.error('Error guardando las plazas de cámara:', error)
-      setCameraZonesMsg('No se pudieron guardar las plazas. Revisa la conexión con el backend.')
+      setCameraZonesMsg(errorText('guardar las plazas', codeOf(error)))
     }
   }
 
@@ -640,16 +781,38 @@ function App() {
     return `${r}-${c}`
   }
 
+  // Hacia dónde abre una plaza (lado de la calle). Una plaza alargada (1×2, 2×3...) lleva el
+  // auto a lo largo: si es más alta que ancha abre hacia arriba o abajo, según la calle más cercana.
+  function spotFacing(rect, anchorFacing) {
+    if (rect.w === rect.h) return anchorFacing
+    const vertical = rect.h > rect.w
+    if (vertical && (anchorFacing === 'up' || anchorFacing === 'down')) return anchorFacing
+    if (!vertical && (anchorFacing === 'left' || anchorFacing === 'right')) return anchorFacing
+    const distance = (r0, c0, dr, dc) => {
+      for (let step = 1; step < Math.max(gridRows, gridCols); step++) {
+        const rr = r0 + dr * step
+        const cc = c0 + dc * step
+        if (rr < 0 || cc < 0 || rr >= gridRows || cc >= gridCols) return Infinity
+        const t = cellTypes[cellKey(rr, cc)]
+        if (t === 'street') return step
+        if (t === 'building' || t === 'green' || t === 'trees' || t === 'water') return Infinity
+      }
+      return Infinity
+    }
+    if (vertical) {
+      const midC = rect.c + Math.floor(rect.w / 2)
+      return distance(rect.r + rect.h - 1, midC, 1, 0) < distance(rect.r, midC, -1, 0) ? 'down' : 'up'
+    }
+    const midR = rect.r + Math.floor(rect.h / 2)
+    return distance(midR, rect.c + rect.w - 1, 0, 1) < distance(midR, rect.c, 0, -1) ? 'right' : 'left'
+  }
+
   function handleCellClick(r, c) {
     const key = cellKey(r, c)
-    const x = ((c + 0.5) / gridCols) * 100
-    const y = ((r + 0.5) / gridRows) * 100
-
-   
-    const placedHere = Object.entries(mapLayout).find(([, pos]) => pos.r === r && pos.c === c)
+    // Plaza que cubre esta celda (una plaza puede ocupar varias casillas).
+    const placedHere = Object.entries(mapLayout).find(([, pos]) => rectContains(spotRect(pos), r, c))
 
     if (brush === 'erase') {
-      
       if (placedHere) {
         const [spotId] = placedHere
         setMapLayout((prev) => {
@@ -657,7 +820,7 @@ function App() {
           delete next[spotId]
           return next
         })
-        setLayoutStatusMsg(`"${spotId}" quitado del mapa. Volvé a clickear para borrar la zona.`)
+        setLayoutStatusMsg(`"${spotId}" quitado del mapa. Vuelve a hacer clic para borrar el suelo.`)
         return
       }
       setCellTypes((prev) => {
@@ -669,59 +832,62 @@ function App() {
     }
 
     if (brush !== 'spot') {
-      
       if (placedHere) {
-        setLayoutStatusMsg(`⛔ La celda tiene ubicado "${placedHere[0]}" — borralo antes de cambiar la zona.`)
+        setLayoutStatusMsg(`⛔ Aquí está la plaza "${placedHere[0]}": bórrala antes de cambiar el suelo.`)
         return
       }
       setCellTypes((prev) => ({ ...prev, [key]: brush }))
       return
     }
 
-    
-    const zone = cellTypes[key]
-    if (BLOCKING_ZONES.includes(zone)) {
-      setLayoutStatusMsg(`⛔ No se puede ubicar un estacionamiento sobre "${ZONE_META[zone].label}".`)
+    // Ubicar plaza: ocupa spotSize.w columnas × spotSize.h filas desde la celda elegida
+    // (esquina superior izquierda). Todas las casillas deben ser área de estacionamiento.
+    const rect = { r, c, w: spotSize.w, h: spotSize.h }
+    if (r + rect.h > gridRows || c + rect.w > gridCols) {
+      setLayoutStatusMsg(`⛔ Una plaza de ${rect.w}×${rect.h} no cabe aquí: se sale del plano.`)
       return
     }
-    if (zone !== 'parking') {
-      setLayoutStatusMsg('⛔ Primero demarcá el ▩ área de estacionamiento: los spots solo se pueden ubicar dentro de ella.')
-      return
+    for (let rr = r; rr < r + rect.h; rr++) {
+      for (let cc = c; cc < c + rect.w; cc++) {
+        const zone = cellTypes[cellKey(rr, cc)]
+        if (zone !== 'parking') {
+          setLayoutStatusMsg(zone
+            ? `⛔ La plaza tocaría "${ZONE_META[zone]?.label ?? zone}": todas sus casillas deben ser área de estacionamiento.`
+            : '⛔ Primero pinta el área de estacionamiento: las plazas solo se ubican dentro de ella.')
+          return
+        }
+      }
     }
 
     const idToPlace = manualSpotId || unassignedSpotIds[0]
     if (!idToPlace) {
-      setLayoutStatusMsg('No hay spot_id sin ubicar. Elegí uno en el selector o esperá a que la cámara lo reporte.')
+      setLayoutStatusMsg('No hay plazas sin ubicar. Elige una en "Plaza a ubicar" para moverla o cambiar su tamaño.')
       return
     }
 
     setMapLayout((prev) => {
       const next = { ...prev }
-
-      
-      let freedId = null
-      for (const [spotId, pos] of Object.entries(next)) {
-        if (pos.r === r && pos.c === c && spotId !== idToPlace) {
-          delete next[spotId]
-          freedId = spotId
-        }
+      delete next[idToPlace] // si ya estaba ubicada, se mueve (y toma el nuevo tamaño)
+      // Las plazas que se superponen con la nueva quedan sin ubicar.
+      const freed = Object.entries(next)
+        .filter(([, pos]) => rectsOverlap(spotRect(pos), rect))
+        .map(([spotId]) => spotId)
+      freed.forEach((spotId) => delete next[spotId])
+      next[idToPlace] = {
+        x: ((c + rect.w / 2) / gridCols) * 100,
+        y: ((r + rect.h / 2) / gridRows) * 100,
+        rotate: 0,
+        r,
+        c,
+        ...(rect.w > 1 ? { w: rect.w } : {}),
+        ...(rect.h > 1 ? { h: rect.h } : {}),
       }
-
-      if (next[idToPlace] && (next[idToPlace].r !== r || next[idToPlace].c !== c)) {
-        delete next[idToPlace]
-      }
-
-      next[idToPlace] = { x, y, rotate: 0, r, c }
-
-      if (freedId) {
-        setLayoutStatusMsg(`"${freedId}" quedó liberado de esta celda — ubicalo en su lugar correcto.`)
-      } else {
-        setLayoutStatusMsg(`"${idToPlace}" ubicado.`)
-      }
-
+      setLayoutStatusMsg(freed.length
+        ? `"${idToPlace}" ubicado. Quedaron sin ubicar: ${freed.join(', ')}.`
+        : `"${idToPlace}" ubicado (${rect.w}×${rect.h}).`)
       return next
     })
-    setManualSpotId('') 
+    setManualSpotId('')
   }
 
   async function handleSaveLayout() {
@@ -736,19 +902,23 @@ function App() {
           grid: { cols: gridCols, rows: gridRows },
         }),
       })
-      if (!res.ok) throw new Error('Respuesta no OK')
+      if (!res.ok) throw res.status
       setPlanSource('saved')
       setLayoutStatusMsg('Mapa guardado ✓')
     } catch (err) {
-      console.error(err)
-      setLayoutStatusMsg('Error al guardar el mapa. Revisá que el backend esté corriendo.')
+      if (err?.message === 'Sesión expirada') return
+      console.error('Error guardando el mapa:', err)
+      setLayoutStatusMsg(errorText('guardar el mapa', codeOf(err)))
     }
   }
 
   function handleResetLayout() {
     if (!window.confirm('¿Borrar todo el mapa dibujado? Esto no afecta el estado libre/ocupado, solo las posiciones.')) return
+    // Queda una grilla en blanco para dibujar desde cero (sin diseño por defecto).
     setMapLayout({})
     setCellTypes({})
+    setPlanSource('custom')
+    setLayoutStatusMsg('Mapa en blanco: pinta el suelo y luego ubica las plazas. Recuerda guardar.')
   }
 
   
@@ -777,7 +947,9 @@ function App() {
           const extra = [
             edgeClasses(cell.edges),
             cell.lane ? `lane-${cell.lane}` : '',
+            cell.lineAt !== undefined ? 'has-line' : '',
             cell.stall ? `stall-${cell.stall} opens-${cell.facing}` : '',
+            `variant-${cell.variant ?? 0}`,
           ].join(' ')
           return (
             <div
@@ -789,16 +961,30 @@ function App() {
                 // +0.6px tapa las costuras de redondeo entre celdas vecinas.
                 width: `calc(${100 / gridCols}% + 0.6px)`,
                 height: `calc(${100 / gridRows}% + 0.6px)`,
+                ...(cell.lineAt !== undefined ? { '--line-at': `${cell.lineAt}%` } : {}),
               }}
             >
-              {/* Fachadas de vidrio: en la vista 3D el edificio se levanta y se ven sus muros exteriores. */}
+              {/* Fachadas: en la vista 3D el edificio se levanta y se ven sus muros exteriores. */}
               {type === 'building' && ['t', 'r', 'b', 'l'].map((side) => (
                 cell.edges?.[side] ? <span key={side} className={`building-facade facade-${side}`} /> : null
               ))}
-              {cell.arrows && (
+              {type === 'trees' && (
+                <>
+                  {/* En 3D: tronco y copa en dos alturas; en la vista plana solo se ve la copa. */}
+                  <span className="tree-trunk" />
+                  <span className="tree-crown tree-crown-base" />
+                  <span className="tree-crown" />
+                </>
+              )}
+              {cell.arrow === 'both' && (
                 <svg className={`lane-arrows lane-arrows-${cell.lane}`} viewBox="0 0 40 40" aria-hidden="true">
                   <path d="M6 11 L14 5 L14 9 L30 9 L30 13 L14 13 L14 17 Z" />
                   <path d="M34 29 L26 23 L26 27 L10 27 L10 31 L26 31 L26 35 Z" />
+                </svg>
+              )}
+              {cell.arrow && cell.arrow !== 'both' && (
+                <svg className={`lane-arrow arrow-${cell.arrow}`} viewBox="0 0 40 40" aria-hidden="true">
+                  <path d="M8 20 L18 11 L18 17 L32 17 L32 23 L18 23 L18 29 Z" />
                 </svg>
               )}
             </div>
@@ -808,53 +994,117 @@ function App() {
     )
   }
 
-  
-  function renderSceneBackdrop() {
-    return (
-      <div className="scene-backdrop" aria-hidden="true">
-        <div className="scene-hatched" />
-        <div className="scene-road">
-          <div className="scene-road-line" />
-        </div>
-        <div className="scene-entry"><span className="scene-entry-arrow" /><span className="scene-entry-label">Ingreso</span></div>
-        <div className="scene-hedge" />
-        <div className="scene-parking-zone scene-parking-zone-1"><span>Estacionamientos</span></div>
-        <div className="scene-parking-zone scene-parking-zone-2"><span>Estacionamientos</span></div>
-        <div className="scene-side-right" />
-        <div className="scene-stream" />
-        <div className="scene-side-bottom" />
-        <div className="scene-building"><span>Edificio</span></div>
-      </div>
-    )
-  }
 
  
+  // Pintar arrastrando: con el mouse o el dedo apretado, cada celda por la que se pasa se pinta
+  // con el pincel activo. "Ubicar spot" sigue siendo de un clic por plaza.
+  function cellFromPoint(x, y) {
+    const element = document.elementFromPoint(x, y)?.closest?.('.editor-cell')
+    if (!element) return null
+    return { r: Number(element.dataset.r), c: Number(element.dataset.c) }
+  }
+
+  function handleGridPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    const cell = cellFromPoint(event.clientX, event.clientY)
+    if (!cell) return
+    event.preventDefault()
+    // En táctil el navegador "captura" el dedo en la celda inicial; se libera para poder
+    // saber sobre qué celda va pasando.
+    event.target.releasePointerCapture?.(event.pointerId)
+    paintingRef.current = brush === 'spot' ? null : cellKey(cell.r, cell.c)
+    handleCellClick(cell.r, cell.c)
+  }
+
+  function handleGridPointerMove(event) {
+    const cell = cellFromPoint(event.clientX, event.clientY)
+    // Con "Ubicar plaza", se muestra dónde quedaría la plaza con el tamaño elegido.
+    if (brush === 'spot') {
+      setHoverCell((current) => (cell && current?.r === cell.r && current?.c === cell.c ? current : cell))
+    }
+    if (!paintingRef.current) return
+    if (!cell) return
+    const key = cellKey(cell.r, cell.c)
+    if (key === paintingRef.current) return
+    paintingRef.current = key
+    handleCellClick(cell.r, cell.c)
+  }
+
   function renderEditorGrid() {
     const cells = []
     const placedBySpot = {}
     Object.entries(mapLayout).forEach(([spotId, pos]) => {
-      if (pos.r !== undefined) placedBySpot[cellKey(pos.r, pos.c)] = spotId
+      if (pos.r === undefined) return
+      const rect = spotRect(pos)
+      for (let rr = rect.r; rr < rect.r + rect.h; rr++) {
+        for (let cc = rect.c; cc < rect.c + rect.w; cc++) placedBySpot[cellKey(rr, cc)] = spotId
+      }
+    })
+    // Vista previa de la plaza a ubicar: verde si cabe sobre área de estacionamiento, roja si no.
+    if (brush === 'spot' && hoverCell) {
+      const { r, c } = hoverCell
+      let fits = r + spotSize.h <= gridRows && c + spotSize.w <= gridCols
+      for (let rr = r; fits && rr < r + spotSize.h; rr++) {
+        for (let cc = c; cc < c + spotSize.w; cc++) {
+          if (cellTypes[cellKey(rr, cc)] !== 'parking') { fits = false; break }
+        }
+      }
+      cells.push(
+        <div
+          key="spot-preview"
+          className={`editor-spot-preview ${fits ? 'is-valid' : 'is-invalid'}`}
+          style={{
+            left: `${(c / gridCols) * 100}%`,
+            top: `${(r / gridRows) * 100}%`,
+            width: `${(Math.min(spotSize.w, gridCols - c) / gridCols) * 100}%`,
+            height: `${(Math.min(spotSize.h, gridRows - r) / gridRows) * 100}%`,
+          }}
+          aria-hidden="true"
+        />
+      )
+    }
+    // Contorno de cada plaza ubicada (abarca todas sus casillas), con su número.
+    Object.entries(mapLayout).forEach(([spotId, pos]) => {
+      if (pos.r === undefined) return
+      const rect = spotRect(pos)
+      cells.push(
+        <div
+          key={`outline-${spotId}`}
+          className="editor-spot-outline"
+          style={{
+            left: `${(rect.c / gridCols) * 100}%`,
+            top: `${(rect.r / gridRows) * 100}%`,
+            width: `${(rect.w / gridCols) * 100}%`,
+            height: `${(rect.h / gridRows) * 100}%`,
+          }}
+          aria-hidden="true"
+        >
+          <span className="editor-spot-tag">{spotId.replace('spot_', '')}</span>
+        </div>
+      )
     })
 
     for (let r = 0; r < gridRows; r++) {
       for (let c = 0; c < gridCols; c++) {
         const key = cellKey(r, c)
         const placedSpotId = placedBySpot[key]
-        const cellType = placedSpotId ? 'spot' : cellTypes[key] || 'void'
+        const zone = cellTypes[key]
         cells.push(
           <div
             key={key}
-            className={`editor-cell editor-cell-${cellType}`}
+            data-r={r}
+            data-c={c}
+            className={`editor-cell ${placedSpotId ? 'editor-cell-spot' : ''} ${zone ? '' : 'editor-cell-void'}`}
             style={{
               left: `${(c / gridCols) * 100}%`,
               top: `${(r / gridRows) * 100}%`,
               width: `${100 / gridCols}%`,
               height: `${100 / gridRows}%`,
             }}
-            title={placedSpotId ? placedSpotId : `(${r},${c})`}
-            onClick={() => handleCellClick(r, c)}
+            title={placedSpotId
+              ? `${placedSpotId} (fila ${r + 1}, columna ${c + 1})`
+              : `${zone ? ZONE_META[zone]?.label ?? zone : 'Sin definir'} (fila ${r + 1}, columna ${c + 1})`}
           >
-            {placedSpotId ? placedSpotId.replace('spot_', '') : ''}
           </div>
         )
       }
@@ -951,7 +1201,6 @@ function App() {
             >
               {autoRefresh ? '⏸ Pausar actualización en vivo' : '▶ Reanudar actualización en vivo'}
             </button>
-            <p className="connection-status">{status}</p>
           </div>
         )}
       </aside>
@@ -1293,18 +1542,35 @@ function App() {
           {isAdmin && editMode && (
             <div className="editor-toolbar">
               <div className="editor-toolbar-row">
-                <div className="brush-group">
-                  <button className={brush === 'spot' ? 'is-active' : ''} onClick={() => setBrush('spot')}>🅿 Ubicar spot</button>
-                  {Object.entries(ZONE_META).map(([type, meta]) => (
-                    <button
-                      key={type}
-                      className={brush === type ? 'is-active' : ''}
-                      onClick={() => setBrush(type)}
-                    >
-                      {meta.icon} {meta.label}
-                    </button>
+                <div className="brush-palette" role="group" aria-label="Pincel del editor">
+                  <div className="brush-palette-group">
+                    <span className="brush-palette-title">Plazas</span>
+                    <div className="brush-group">
+                      <button className={brush === 'spot' ? 'is-active' : ''} aria-pressed={brush === 'spot'} onClick={() => setBrush('spot')}>
+                        <span className="brush-swatch brush-swatch-spot">P</span> Ubicar plaza
+                      </button>
+                      <button className={brush === 'erase' ? 'is-active' : ''} aria-pressed={brush === 'erase'} onClick={() => setBrush('erase')}>
+                        <span className="brush-swatch brush-swatch-erase">⌫</span> Borrar
+                      </button>
+                    </div>
+                  </div>
+                  {ZONE_GROUPS.map((group) => (
+                    <div key={group} className="brush-palette-group">
+                      <span className="brush-palette-title">{group}</span>
+                      <div className="brush-group">
+                        {Object.entries(ZONE_META).filter(([, meta]) => meta.group === group).map(([type, meta]) => (
+                          <button
+                            key={type}
+                            className={brush === type ? 'is-active' : ''}
+                            aria-pressed={brush === type}
+                            onClick={() => setBrush(type)}
+                          >
+                            <span className={`brush-swatch legend-zone-${type}`} aria-hidden="true" /> {meta.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   ))}
-                  <button className={brush === 'erase' ? 'is-active' : ''} onClick={() => setBrush('erase')}>⌫ Borrar</button>
                 </div>
                 <div className="grid-size-group">
                   <label>Columnas
@@ -1319,26 +1585,58 @@ function App() {
               {brush === 'spot' && (
                 <div className="editor-toolbar-row">
                   <label className="assign-label">
-                    Próximo a ubicar:
+                    Plaza a ubicar:
                     <select value={manualSpotId} onChange={(e) => setManualSpotId(e.target.value)}>
                       <option value="">
-                        {unassignedSpotIds[0] ? `(auto) ${unassignedSpotIds[0]}` : '— sin spot_id pendientes —'}
+                        {unassignedSpotIds[0] ? `(siguiente) ${unassignedSpotIds[0]}` : '— todas ubicadas —'}
                       </option>
-                      {unassignedSpotIds.map((id) => (
-                        <option key={id} value={id}>{id}</option>
-                      ))}
+                      {unassignedSpotIds.length > 0 && (
+                        <optgroup label="Sin ubicar">
+                          {unassignedSpotIds.map((id) => <option key={id} value={id}>{id}</option>)}
+                        </optgroup>
+                      )}
+                      {spotIds.some((id) => mapLayout[id]) && (
+                        <optgroup label="Ya ubicadas (mover o cambiar tamaño)">
+                          {spotIds.filter((id) => mapLayout[id]).map((id) => {
+                            const rect = spotRect(mapLayout[id])
+                            return <option key={id} value={id}>{id} · {rect.w}×{rect.h}</option>
+                          })}
+                        </optgroup>
+                      )}
                     </select>
                   </label>
+                  <div className="spot-size-picker" role="group" aria-label="Tamaño de la plaza en casillas">
+                    <span className="assign-label">Tamaño:</span>
+                    {SPOT_SIZES.map((size) => {
+                      const active = spotSize.w === size.w && spotSize.h === size.h
+                      return (
+                        <button
+                          key={`${size.w}x${size.h}`}
+                          type="button"
+                          className={active ? 'is-active' : ''}
+                          aria-pressed={active}
+                          title={`${size.w} columna${size.w > 1 ? 's' : ''} × ${size.h} fila${size.h > 1 ? 's' : ''}`}
+                          onClick={() => setSpotSize(size)}
+                        >
+                          <span className="spot-size-icon" style={{ '--w': size.w, '--h': size.h }} aria-hidden="true" />
+                          {size.w}×{size.h}
+                        </button>
+                      )
+                    })}
+                  </div>
                   <span className="assign-hint">
-                    {unassignedSpotIds.length} spot_id de la cámara sin ubicar todavía
+                    {unassignedSpotIds.length} plaza{unassignedSpotIds.length === 1 ? '' : 's'} de la cámara sin ubicar ·
+                    haz clic en la casilla superior izquierda donde irá la plaza
                   </span>
                 </div>
               )}
 
               <div className="editor-toolbar-row">
                 <span className="brush-hint">
-                  Pintá primero el ▩ área de estacionamiento: los spots 🅿 solo se pueden
-                  ubicar dentro de esa zona, nunca sobre calle, vereda, edificio o fuera del mapa.
+                  Mantén apretado y arrastra para pintar varias celdas (también con el dedo). Las celdas
+                  vecinas del mismo tipo forman un solo bloque: dos filas de calle son una calle ancha con
+                  una línea central, y varios edificios contiguos, un solo edificio. Las plazas solo se
+                  ubican sobre "Área de estacionamiento".
                 </span>
               </div>
 
@@ -1358,14 +1656,20 @@ function App() {
               <div className="floor-empty" role="status">Cargando plano de distribución...</div>
             ) : spotIds.length === 0 && !editMode ? (
               <div className="floor-empty">Esperando transmisión de la cámara de seguridad...</div>
+            ) : !hasZones && !editMode ? (
+              <div className="floor-empty">
+                Este estacionamiento aún no tiene un plano dibujado
+                {isAdmin ? ' · usa ✎ Editar mapa para dibujarlo.' : '. Revisa la lista de plazas a la derecha.'}
+              </div>
             ) : (
               // El editor trabaja sin cámara (vista plana fija): pintar celdas girando el plano sería impreciso.
               <PlanViewport mode={planView} enabled={hasZones && !editMode}>
               <div
-                className={`minimap-container ${editMode ? 'is-editing' : ''} ${hasZones ? 'has-plan' : ''}`}
-                style={hasZones ? { '--plan-ratio': `${gridCols} / ${gridRows}` } : undefined}
+                className={`minimap-container ${editMode ? 'is-editing' : ''} ${hasZones || editMode ? 'has-plan' : ''}`}
+                style={hasZones || editMode ? { '--plan-ratio': `${gridCols} / ${gridRows}` } : undefined}
               >
-              {hasZones ? renderZonesLayer() : renderSceneBackdrop()}
+              {/* Sin plano dibujado, el editor parte de una grilla en blanco (sin diseño por defecto). */}
+              {hasZones && renderZonesLayer()}
 
               {!editMode && unplacedOnPlan.length > 0 && (
                 <div className="plan-unplaced-note">
@@ -1374,9 +1678,19 @@ function App() {
                 </div>
               )}
 
-              {editMode ? (
-                <div className="editor-grid-layer">{renderEditorGrid()}</div>
-              ) : (
+              {/* Al editar se ve el plano real (texturas y autos) con la grilla transparente encima,
+                  así es fácil reconocer el lugar. */}
+              {editMode && (
+                <div
+                  className={`editor-grid-layer brush-${brush}`}
+                  onPointerDown={handleGridPointerDown}
+                  onPointerMove={handleGridPointerMove}
+                  onPointerLeave={() => setHoverCell(null)}
+                >
+                  {renderEditorGrid()}
+                </div>
+              )}
+              {(
                 <>
                   {spotIds.map((id, index) => {
                     const spot = parkingSpots[id]
@@ -1387,31 +1701,36 @@ function App() {
 
                     // Con un plano dibujado, las plazas sin celda asignada no se superponen
                     // en posiciones automáticas: siguen visibles en la lista lateral.
-                    if (hasZones && !cell?.stall) return null
+                    if ((hasZones || editMode) && !cell?.stall) return null
 
                     if (cell?.stall) {
-                      // Plaza dibujada dentro de su celda: el auto entra de frente desde la calle.
-                      const nose = OPPOSITE[cell.facing]
+                      // Plaza dibujada sobre sus casillas: el auto entra de frente desde la calle.
+                      const rect = spotRect(layout)
+                      const facing = spotFacing(rect, cell.facing)
+                      const nose = OPPOSITE[facing]
                       return (
                         <button
                           key={id}
-                          className={`stall-spot opens-${cell.facing} ${spot.accessible ? 'is-accessible' : ''} ${selectedSpotId === id ? 'is-active' : ''} ${isFilteredOut ? 'is-filtered-out' : ''} status-${spot.status}`}
+                          className={`stall-spot opens-${facing} ${rect.w * rect.h > 1 ? 'is-large' : ''} ${spot.accessible ? 'is-accessible' : ''} ${selectedSpotId === id ? 'is-active' : ''} ${isFilteredOut ? 'is-filtered-out' : ''} status-${spot.status}`}
                           style={{
-                            left: `${(layout.c / gridCols) * 100}%`,
-                            top: `${(layout.r / gridRows) * 100}%`,
-                            width: `${100 / gridCols}%`,
-                            height: `${100 / gridRows}%`,
+                            left: `${(rect.c / gridCols) * 100}%`,
+                            top: `${(rect.r / gridRows) * 100}%`,
+                            width: `${(rect.w / gridCols) * 100}%`,
+                            height: `${(rect.h / gridRows) * 100}%`,
                             '--spot-color': meta.color,
                             '--spot-soft': meta.soft,
                           }}
                           title={`${id} · ${meta.label}${spot.accessible ? ' · Plaza para personas con discapacidad' : ''}`}
+                          tabIndex={editMode ? -1 : undefined}
                           onClick={() => handleSelectSpot(id)}
                         >
                           {spot.accessible && <AccessibleIcon className="stall-isa" />}
                           {spot.status === 'free' && !spot.accessible && (
                             <span className="stall-number">{id.replace('spot_', '')}</span>
                           )}
-                          <CarTopView rotation={NOSE_ROTATION[nose]} />
+                          {planView === '3d' && !editMode
+                            ? <Car3D rotation={NOSE_ROTATION[nose]} shape={rect.w === rect.h ? 'square' : 'fit'} />
+                            : <CarTopView rotation={NOSE_ROTATION[nose]} shape={rect.w === rect.h ? 'square' : 'fit'} />}
                           <span className="stall-id">{id.replace('spot_', '')}</span>
                         </button>
                       )
@@ -1526,17 +1845,14 @@ function App() {
             </div>
             {hasZones && (
               <>
-                <div className="legend-item"><span className="legend-swatch legend-zone-parking" /><span>Estacionamiento</span></div>
-                <div className="legend-item"><span className="legend-swatch legend-zone-street" /><span>Calle</span></div>
-                <div className="legend-item"><span className="legend-swatch legend-zone-sidewalk" /><span>Vereda</span></div>
-                <div className="legend-item"><span className="legend-swatch legend-zone-building" /><span>Edificio</span></div>
-                {Object.values(cellTypes).includes('green') && (
-                  <div className="legend-item"><span className="legend-swatch legend-zone-green" /><span>Área verde</span></div>
-                )}
-                {Object.values(cellTypes).includes('water') && (
-                  <div className="legend-item"><span className="legend-swatch legend-zone-water" /><span>Estero</span></div>
-                )}
-                <div className="legend-item"><span className="legend-swatch legend-zone-empty" /><span>Fuera del mapa</span></div>
+                {/* Solo los tipos de suelo que este plano usa. */}
+                {Object.entries(ZONE_META)
+                  .filter(([type]) => Object.values(cellTypes).includes(type))
+                  .map(([type, meta]) => (
+                    <div key={type} className="legend-item">
+                      <span className={`legend-swatch legend-zone-${type}`} /><span>{meta.label}</span>
+                    </div>
+                  ))}
               </>
             )}
           </div>

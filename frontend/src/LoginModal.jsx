@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { NETWORK_ERROR, errorText } from './errorCodes'
 
 function LoginModal({ apiUrl, onSuccess, onClose }) {
   const [username, setUsername] = useState('')
@@ -33,13 +34,17 @@ function LoginModal({ apiUrl, onSuccess, onClose }) {
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
-        setError(typeof data.detail === 'string' ? data.detail : 'No se pudo iniciar sesión.')
+        // Solo los errores que el usuario puede resolver se explican; el resto, con su código.
+        if (response.status === 401) setError('Usuario o contraseña incorrectos.')
+        else if (response.status === 429) setError('Demasiados intentos fallidos. Espera un minuto e inténtalo de nuevo. (Código 429)')
+        else setError(errorText('iniciar sesión', response.status))
         setPassword('')
         return
       }
       onSuccess(data)
-    } catch {
-      setError('No se pudo conectar con el servidor. Revisa que el backend esté corriendo.')
+    } catch (err) {
+      console.error('Inicio de sesión sin respuesta del servidor:', err)
+      setError(errorText('iniciar sesión', NETWORK_ERROR))
     } finally {
       setLoading(false)
     }

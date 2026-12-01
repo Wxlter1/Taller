@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { CAMPUS_MAP } from './campusAreas'
+import { NETWORK_ERROR, errorText } from './errorCodes'
 
 // Formulario del administrador para agregar una cámara: un enlace de transmisión
 // (cámara IP, NVR...) y/o un video subido, más su ubicación en el plano del campus.
@@ -76,15 +77,17 @@ export default function AddCameraPanel({ apiUrl, authToken, areas, onCreated, on
         return
       }
       if (request.status < 200 || request.status >= 300) {
+        // 4xx: datos que el administrador puede corregir (formato, tamaño...): se explican.
+        // 5xx: falla del servidor: solo el código.
         const detail = Array.isArray(data.detail) ? data.detail.map((item) => item.msg).join(' ') : data.detail
-        setError(detail || `No se pudo agregar la cámara (error ${request.status}).`)
+        setError(request.status < 500 && detail ? detail : errorText('agregar la cámara', request.status))
         return
       }
       onCreated?.(data.camera)
     }
     request.onerror = () => {
       setProgress(null)
-      setError('No hubo respuesta del servidor. Revisa la conexión.')
+      setError(errorText('agregar la cámara', NETWORK_ERROR))
     }
     setProgress(0)
     request.send(form)

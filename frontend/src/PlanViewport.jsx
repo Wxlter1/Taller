@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
-// Visor del plano de distribución: permite girarlo, moverlo y hacer zoom con mouse o táctil.
+// Visor del plano de distribución: permite girarlo y moverlo con mouse o táctil.
+// (Sin zoom: el tamaño del plano es fijo, por decisión de diseño.)
 //
 //   Mouse:  arrastrar = girar (en vista plana, mover) · clic derecho o Shift + arrastrar = mover
-//           rueda = acercar / alejar
-//   Táctil: un dedo = girar (en vista plana, mover) · dos dedos = pellizcar para zoom y mover
+//   Táctil: un dedo = girar (en vista plana, mover) · dos dedos = mover
 //
 // El plano queda recortado dentro del visor, así nunca se encima con el contenido de abajo.
 
@@ -12,16 +12,10 @@ const VIEWS = {
   '3d': { rx: 34, rz: -8, zoom: 0.95, px: 0, py: 0 },
   flat: { rx: 0, rz: 0, zoom: 1, px: 0, py: 0 },
 }
-const MIN_ZOOM = 0.4
-const MAX_ZOOM = 3.5
 const MAX_TILT = 70
 const DRAG_THRESHOLD = 5
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
-
-function distance(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y)
-}
 
 function midpoint(a, b) {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
@@ -40,28 +34,11 @@ export default function PlanViewport({ mode = '3d', enabled = true, children }) 
     setCamera(VIEWS[mode])
   }, [mode])
 
-  // La rueda necesita un listener no pasivo para que la página no se desplace al hacer zoom.
-  useEffect(() => {
-    const element = viewportRef.current
-    if (!element || !enabled) return undefined
-    const onWheel = (event) => {
-      event.preventDefault()
-      const factor = Math.exp(-event.deltaY * 0.0015)
-      setCamera((current) => ({ ...current, zoom: clamp(current.zoom * factor, MIN_ZOOM, MAX_ZOOM) }))
-    }
-    element.addEventListener('wheel', onWheel, { passive: false })
-    return () => element.removeEventListener('wheel', onWheel)
-  }, [enabled])
-
   function startGesture(event) {
     const list = [...pointers.current.values()]
     if (list.length >= 2) {
-      gesture.current = {
-        type: 'pinch',
-        startDistance: distance(list[0], list[1]) || 1,
-        lastMid: midpoint(list[0], list[1]),
-        startZoom: null,
-      }
+      // Dos dedos: mover el plano (sin zoom).
+      gesture.current = { type: 'twoFinger', lastMid: midpoint(list[0], list[1]) }
       return
     }
     const pan = mode === 'flat' || event.button === 2 || event.shiftKey
@@ -95,20 +72,13 @@ export default function PlanViewport({ mode = '3d', enabled = true, children }) 
         setDragging(true)
       }
 
-      if (g.type === 'pinch') {
+      if (g.type === 'twoFinger') {
         const list = [...pointers.current.values()]
         if (list.length < 2) return
         const mid = midpoint(list[0], list[1])
-        const ratio = distance(list[0], list[1]) / g.startDistance
-        setCamera((current) => {
-          if (g.startZoom === null) g.startZoom = current.zoom
-          return {
-            ...current,
-            zoom: clamp(g.startZoom * ratio, MIN_ZOOM, MAX_ZOOM),
-            px: current.px + (mid.x - g.lastMid.x),
-            py: current.py + (mid.y - g.lastMid.y),
-          }
-        })
+        const dx = mid.x - g.lastMid.x
+        const dy = mid.y - g.lastMid.y
+        setCamera((current) => ({ ...current, px: current.px + dx, py: current.py + dy }))
         g.lastMid = mid
         return
       }
@@ -163,7 +133,6 @@ export default function PlanViewport({ mode = '3d', enabled = true, children }) 
     }
   }
 
-  const zoomBy = (factor) => setCamera((current) => ({ ...current, zoom: clamp(current.zoom * factor, MIN_ZOOM, MAX_ZOOM) }))
   const rotateBy = (degrees) => setCamera((current) => ({ ...current, rz: current.rz + degrees }))
 
   const transform = enabled
@@ -182,8 +151,6 @@ export default function PlanViewport({ mode = '3d', enabled = true, children }) 
       {children}
       {enabled && (
         <div className="plan-controls" onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" onClick={() => zoomBy(1.2)} aria-label="Acercar" title="Acercar">+</button>
-          <button type="button" onClick={() => zoomBy(1 / 1.2)} aria-label="Alejar" title="Alejar">−</button>
           {mode === '3d' && (
             <>
               <button type="button" onClick={() => rotateBy(-15)} aria-label="Girar a la izquierda" title="Girar a la izquierda">⟲</button>
@@ -198,8 +165,8 @@ export default function PlanViewport({ mode = '3d', enabled = true, children }) 
       {enabled && (
         <p className="plan-gesture-hint" aria-hidden="true">
           {mode === '3d'
-            ? 'Arrastra para girar · Shift o clic derecho para mover · rueda o pellizco para zoom'
-            : 'Arrastra para mover · rueda o pellizco para zoom'}
+            ? 'Arrastra para girar · Shift, clic derecho o dos dedos para mover'
+            : 'Arrastra para mover el plano'}
         </p>
       )}
     </div>
