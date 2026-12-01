@@ -20,8 +20,13 @@ videos/uploads/
 !.env.example
 smartparking.env
 
-# Grabaciones grandes del campus (superan el límite de 100 MB de GitHub). Se copian al servidor aparte.
-videos/oak_*.mp4
+# Grabaciones del campus que el sistema NO usa (originales y pruebas). No se suben.
+# Los videos de respaldo que sí usa cameras.json se suben con Git LFS (ver .gitattributes).
+videos/oak_20261104_123745.mp4
+videos/oak_20261104_124120.mp4
+videos/oak_20261104_133332.mp4
+videos/oak_20261104_134502.mp4
+videos/oak_20261104_134558.mp4
 
 # Caché de Vite (se regenera sola).
 .vite/
