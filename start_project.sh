@@ -130,6 +130,10 @@ start_service caddy "caddy run --config $ROOT_DIR/Caddyfile" \
 
 echo
 echo "SmartParking está iniciado:"
-echo "  Página: https://${SITE_ADDRESS#https://}"
+if [[ -n "${PUBLIC_HOST:-}" && "${PUBLIC_HTTPS_PORT:-443}" != "443" ]]; then
+    echo "  Página: https://${PUBLIC_HOST}:${PUBLIC_HTTPS_PORT}"
+else
+    echo "  Página: https://${SITE_ADDRESS#https://}"
+fi
 echo "Registros y PID: $RUNTIME_DIR/"
 echo "Para detener los servicios: ./stop_project.sh"

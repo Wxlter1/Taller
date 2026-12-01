@@ -11,6 +11,25 @@
 #                    el navegador mostrará una advertencia la primera vez).
 #   FRONTEND_DIST  Carpeta con el frontend compilado (frontend/dist).
 #   BACKEND_PORT   Puerto local del backend (solo escucha en 127.0.0.1).
+#
+# Servidores con redirección de puertos (NAT), como el de laboratorio de la UBB, donde
+# el 443 del servidor se publica en otro puerto (443 → 2069):
+#   PUBLIC_HOST        IP o dominio público (por defecto localhost).
+#   PUBLIC_HTTPS_PORT  Puerto público que llega al 443 (por defecto 443).
+# Así quien entre por http:// se redirige a https://PUBLIC_HOST:PUBLIC_HTTPS_PORT y no
+# al 443 "real", que desde fuera no existe.
+
+{
+	# Las redirecciones de http a https las hace el bloque http:// de abajo, que sí
+	# conoce el puerto público.
+	auto_https disable_redirects
+	# Al entrar por IP el navegador no indica el nombre del sitio (SNI): se usa este.
+	default_sni {$PUBLIC_HOST:localhost}
+}
+
+http:// {
+	redir https://{host}:{$PUBLIC_HTTPS_PORT:443}{uri} permanent
+}
 
 {$SITE_ADDRESS:localhost} {
 	tls {$CADDY_TLS:internal}
