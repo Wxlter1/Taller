@@ -60,8 +60,11 @@ SOURCE_POLL_SECONDS = 5.0       # cada cuánto se consulta la fuente elegida en 
 DETECTOR_FPS = float(os.getenv("DETECTOR_FPS", "2"))
 PREVIEW_FPS = max(1.0, float(os.getenv("PREVIEW_FPS", "10")))
 IDLE_FRAME_SECONDS = 2.0
-# Si el último análisis tiene más de esto, sus recuadros ya no coinciden con el video.
-STALE_BOX_SECONDS = max(1.0, 2.5 / DETECTOR_FPS) if DETECTOR_FPS > 0 else 1.0
+# Vista previa limpia (sin recuadros) para el mosaico del panel, como la miniatura de una
+# transmisión en Discord: una imagen pequeña cada PREVIEW_IMAGE_SECONDS.
+PREVIEW_IMAGE_SECONDS = float(os.getenv("PREVIEW_IMAGE_SECONDS", "10"))
+PREVIEW_IMAGE_WIDTH = 640
+PERF_LOG_SECONDS = 60.0
 # Hilos de CPU para YOLO en ESTE detector. Por defecto PyTorch usa la mitad de los núcleos
 # en cada proceso: con 3 cámaras eso pide más hilos de los que hay y todos van lentos.
 # run_detectors.py lo reparte según la cantidad de cámaras.
@@ -118,6 +121,7 @@ class ParkingDetector:
         self.analysis_lock = threading.Lock()
         self.last_vehicles = []      # vehículos del último análisis (para dibujar el video)
         self.last_analysis_at = 0.0
+        self._perf_ms = []           # duración de cada análisis YOLO (registro de rendimiento)
         self.viewers = 1             # personas mirando el video (lo informa el backend)
         self.last_inference_at = None
         self.inference_fps = 0.0
@@ -337,12 +341,15 @@ class ParkingDetector:
         capture_thread = threading.Thread(target=self._capture_loop, args=(stop_event,), daemon=True)
         publisher_thread = threading.Thread(target=self._publish_latest_frames, args=(stop_event,), daemon=True)
         source_thread = threading.Thread(target=self._watch_source_config, args=(stop_event,), daemon=True)
+        sync_thread = threading.Thread(target=self._sync_with_backend, args=(stop_event,), daemon=True)
         # Arranca ya con la fuente elegida en el panel (si el backend responde).
         self._fetch_source_config()
         self.config_changed.clear()
+        self._refresh_camera_zones()
         source_thread.start()
         capture_thread.start()
         publisher_thread.start()
+        sync_thread.start()
 
         last_detected_frame_id = 0
         # Ritmo de análisis: con DETECTOR_FPS=2 se analiza una imagen cada 0,5 s y las del
@@ -369,13 +376,14 @@ class ParkingDetector:
                 next_inference_at = time.monotonic() + min_interval
                 frame = self._resize_frame(frame)
                 results = self._track_frame(frame)
-                self._refresh_camera_zones()
+                # Solo análisis aquí: los envíos al backend van en su propio hilo, así una
+                # respuesta lenta del servidor no atrasa a YOLO.
                 self._analyze(results[0], frame)
-                self._send_update(source)
         finally:
             stop_event.set()
             capture_thread.join(timeout=2)
             publisher_thread.join(timeout=2)
+            sync_thread.join(timeout=2)
             self._notify_shutdown()
             self.camera_http.close()
 
@@ -393,7 +401,7 @@ class ParkingDetector:
             if elapsed > 0:
                 self.inference_fps = 1.0 / elapsed
         self.last_inference_at = now
-        return self.model.track(
+        results = self.model.track(
             source=frame,
             conf=0.5,
             imgsz=self.inference_size,
@@ -403,6 +411,8 @@ class ParkingDetector:
             persist=True,
             tracker="bytetrack.yaml",
         )
+        self._perf_ms.append((time.perf_counter() - now) * 1000)
+        return results
 
     # ------------------------------------------------------------------
     # Comunicación con el backend
@@ -436,6 +446,7 @@ class ParkingDetector:
         le dibuja encima el resultado del último análisis y la envía a PREVIEW_FPS.
         Si nadie está mirando, envía solo una cada IDLE_FRAME_SECONDS."""
         last_frame_id = 0
+        next_preview_at = 0.0
         while not stop_event.is_set():
             interval = 1.0 / PREVIEW_FPS if self.viewers > 0 else IDLE_FRAME_SECONDS
             started = time.monotonic()
@@ -443,11 +454,53 @@ class ParkingDetector:
                 frame_id = self.latest_frame_id
                 frame = self.latest_frame
                 source = self.active_source
+            if frame is not None and started >= next_preview_at:
+                next_preview_at = started + PREVIEW_IMAGE_SECONDS
+                self._send_preview(frame)
             if frame is not None and frame_id != last_frame_id:
                 last_frame_id = frame_id
                 # _resize_frame devuelve una copia: se puede dibujar encima sin tocar el original.
                 self._send_camera_frame(self._annotate(self._resize_frame(frame), source))
             stop_event.wait(max(0.01, interval - (time.monotonic() - started)))
+
+    def _sync_with_backend(self, stop_event):
+        """Hilo aparte para hablar con el backend: plazas dibujadas (cada 5 s), estado de las
+        plazas (al cambiar y como latido cada 2 s) y registro de rendimiento (cada minuto)."""
+        next_perf_log = time.monotonic() + PERF_LOG_SECONDS
+        while not stop_event.wait(0.25):
+            self._refresh_camera_zones()
+            with self.latest_frame_lock:
+                source = self.active_source
+            if self.last_analysis_at:
+                self._send_update(source)
+            if time.monotonic() >= next_perf_log:
+                next_perf_log = time.monotonic() + PERF_LOG_SECONDS
+                samples, self._perf_ms = self._perf_ms, []
+                if samples:
+                    average = sum(samples) / len(samples)
+                    self.log(f"Rendimiento: YOLO tarda {average:.0f} ms por imagen "
+                             f"({len(samples)} análisis en el último minuto)")
+
+    def _send_preview(self, frame):
+        """Vista previa limpia (sin recuadros) para el mosaico del panel."""
+        height, width = frame.shape[:2]
+        preview_width = min(PREVIEW_IMAGE_WIDTH, width)
+        preview = cv2.resize(frame, (preview_width, round(preview_width * height / width)),
+                             interpolation=cv2.INTER_AREA)
+        encoded, buffer = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if not encoded:
+            return
+        try:
+            response = self.camera_http.post(
+                f"{self.api_base}/preview",
+                data=buffer.tobytes(),
+                headers={"Content-Type": "image/jpeg", **detector_headers()},
+                timeout=3,
+            )
+            if response.status_code == 401:
+                reset_cached_key()
+        except requests.exceptions.RequestException:
+            pass  # El envío de frames ya informa los problemas de conexión.
 
     def _refresh_camera_zones(self):
         """Actualiza periódicamente las plazas configuradas desde el backend."""
@@ -558,13 +611,10 @@ class ParkingDetector:
         zones = list(self.camera_zones)
         frame_height, frame_width = frame.shape[:2]
 
-        # Los recuadros son del último análisis. Si ese análisis es viejo (CPU saturada), los
-        # autos ya se movieron: dibujarlos confundiría, así que se omiten hasta el siguiente.
-        boxes_fresh = time.monotonic() - self.last_analysis_at <= STALE_BOX_SECONDS
-        if not boxes_fresh:
-            vehicles = []
+        # Los recuadros del último análisis se mantienen fijos hasta el siguiente: en un
+        # estacionamiento los autos están quietos, así que no parpadean ni desaparecen.
         header = (f"{SOURCE_LABELS.get(source, '')} | YOLO: {self.inference_fps:.1f}/s"
-                  f" | {self.inference_size}px{'' if boxes_fresh else ' | ANALISIS ATRASADO'}")
+                  f" | {self.inference_size}px")
         (text_width, _), _ = cv2.getTextSize(header, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
         header_color = (80, 200, 120) if source == "stream" else (0, 190, 255)
         cv2.rectangle(frame, (8, 8), (24 + text_width, 38), (20, 20, 20), -1)

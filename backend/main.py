@@ -82,6 +82,8 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
+    # Fecha de captura de la vista previa ("hace 8 s" en el mosaico).
+    expose_headers=["X-Captured-At"],
 )
 
 model = YOLOService("models/best.pt")
@@ -97,6 +99,9 @@ class CameraState:
         self.frame: Optional[bytes] = None
         self.frame_id: int = 0
         self.viewers: int = 0                   # navegadores mirando el video MJPEG ahora
+        # Vista previa limpia (sin recuadros) para el mosaico, renovada cada pocos segundos.
+        self.preview: Optional[bytes] = None
+        self.preview_at: float = 0.0
 
     def is_online(self) -> bool:
         return bool(self.last_update) and (time.time() - self.last_update) <= DETECTOR_TIMEOUT
@@ -767,13 +772,31 @@ def stream_ticket(camera_id: str, admin: str = Depends(require_admin)):
 
 @app.get("/api/cameras/{camera_id}/snapshot")
 def camera_snapshot(camera_id: str, _admin: str = Depends(require_admin)):
-    """Última imagen de la cámara (miniaturas del mosaico). No abre una conexión
-    permanente ni cuenta como "alguien mirando", así que el detector no envía video
-    a ritmo completo solo porque el panel de cámaras está abierto."""
+    """Vista previa de la cámara para el mosaico (como la miniatura de una transmisión en
+    Discord): una imagen fija y limpia que el detector renueva cada pocos segundos. No abre
+    una conexión permanente ni cuenta como "alguien mirando"."""
     state = get_camera_state(camera_id)
-    if state.frame is None:
+    image, captured_at = state.preview, state.preview_at
+    if image is None:
+        # Detector antiguo que aún no envía vista previa: se usa el último frame del video.
+        image, captured_at = state.frame, state.last_update
+    if image is None:
         return Response(status_code=204)
-    return Response(content=state.frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(content=image, media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store", "X-Captured-At": f"{captured_at:.0f}"})
+
+@app.post("/api/cameras/{camera_id}/preview", dependencies=[Depends(require_detector)])
+async def update_camera_preview(camera_id: str, request: Request):
+    """Recibe la vista previa limpia (JPEG pequeño, sin recuadros) de una cámara."""
+    state = get_camera_state(camera_id)
+    image = await request.body()
+    if not image or len(image) > MAX_FRAME_BYTES:
+        raise HTTPException(status_code=413, detail="La vista previa está vacía o supera 5 MB.")
+    if not image.startswith(b"\xff\xd8") or not image.endswith(b"\xff\xd9"):
+        raise HTTPException(status_code=415, detail="La vista previa debe estar codificada como JPEG.")
+    state.preview = image
+    state.preview_at = time.time()
+    return {"success": True}
 
 @app.get("/api/cameras/{camera_id}/stream")
 async def camera_video_stream(camera_id: str, ticket: str = Query(default="", max_length=1000)):

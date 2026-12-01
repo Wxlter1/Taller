@@ -1676,3 +1676,795 @@ body { background: var(--bg); }
 @media (max-width: 960px) {
   .admins-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ==========================================================================
+   REDISEÑO GLOBAL · Interfaz fluida, sin "cajas dentro de cajas"
+   --------------------------------------------------------------------------
+   Capa final: va al final del archivo y redefine el aspecto de todas las vistas
+   sin tocar la estructura ni la lógica de los componentes.
+   - Los contenedores grandes (paneles de sección) desaparecen: tarjetas, tablas y
+     formularios flotan directamente sobre el fondo.
+   - Superficies de vidrio sutil (blanco al 3 % + desenfoque) con borde fino que se
+     ilumina en cian al pasar el mouse.
+   - Métricas sobre el fondo libre, separadas por divisores verticales tenues.
+   - Tablas y listas: filas limpias separadas solo por líneas horizontales suaves.
+   ========================================================================== */
+
+:root {
+  /* Fondos */
+  --bg: #09111E;
+  --surface-elevated: #111E36;
+  --ambient-cyan: rgba(56, 189, 248, 0.07);
+  --ambient-navy: rgba(37, 99, 235, 0.06);
+
+  /* Vidrio */
+  --glass: rgba(255, 255, 255, 0.03);
+  --glass-hover: rgba(255, 255, 255, 0.045);
+  --glass-strong: rgba(17, 30, 54, 0.78);   /* popovers y modales: necesitan más opacidad */
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-border-hover: rgba(56, 189, 248, 0.38);
+  --hairline: rgba(255, 255, 255, 0.06);
+  --row-line: rgba(255, 255, 255, 0.05);
+
+  /* Acentos */
+  --cyan: #38BDF8;
+  --cyan-strong: #0EA5E9;
+  --cyan-soft: rgba(56, 189, 248, 0.12);
+  --cyan-glow: rgba(56, 189, 248, 0.45);
+  --emerald: #10B981;
+  --amber: #F59E0B;
+  --coral: #F43F5E;
+
+  /* Estados (los usan la leyenda, los contadores y los autos del plano) */
+  --free: var(--emerald);
+  --free-soft: rgba(16, 185, 129, 0.14);
+  --occupied: var(--coral);
+  --occupied-soft: rgba(244, 63, 94, 0.14);
+  --warning: var(--amber);
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --leaving: var(--amber);
+  --leaving-soft: rgba(245, 158, 11, 0.14);
+
+  /* Texto */
+  --text: #E6EDF7;
+  --text-strong: #FFFFFF;
+  --text-muted: #8FA3BF;
+  --label: #7389A8;          /* etiquetas pequeñas en mayúsculas: gris azulado */
+  --on-accent: #04121F;      /* texto sobre botones cian */
+
+  /* Forma */
+  --radius-card: 16px;       /* rounded-2xl */
+  --radius-control: 10px;
+  --blur: blur(12px);        /* backdrop-blur-md */
+  --accent: var(--cyan);
+  --accent-blue: var(--cyan);
+  --border: var(--glass-border);
+}
+
+/* ---------- Fondo con luz ambiental ---------- */
+html, body { overflow-x: clip; }
+body {
+  color: var(--text);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 70% 45% at 50% -12%, var(--ambient-cyan), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 8% -8%, var(--ambient-navy), transparent 70%);
+  background-attachment: fixed;
+}
+
+/* Foco visible para teclado, inmediato y consistente en toda la app. */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+/* ---------- Menú lateral minimalista ---------- */
+.sidebar {
+  background: rgba(9, 17, 30, 0.55);
+  border-right: 1px solid var(--hairline);
+  gap: 0;
+  padding: 28px 18px;
+}
+.brand { padding: 0 6px 24px; border-bottom: 1px solid var(--hairline); }
+.brand h1 { color: var(--text-strong); font-weight: 600; letter-spacing: -0.01em; }
+.brand p { color: var(--text-muted); }
+
+.view-nav { gap: 2px; padding: 20px 0; }
+.view-nav button {
+  position: relative;
+  padding: 11px 12px 11px 14px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  text-transform: none;
+  letter-spacing: 0;
+  box-shadow: none;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+.view-nav button:hover { background: rgba(255, 255, 255, 0.03); color: var(--text); }
+/* Activo: degradado suave de izquierda a derecha y barra luminosa en el borde. */
+.view-nav button.is-active {
+  color: var(--text-strong);
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.16) 0%, rgba(56, 189, 248, 0.04) 55%, transparent 100%);
+  border: 0;
+  box-shadow: none;
+}
+.view-nav button.is-active::before {
+  content: '';
+  position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-glow), 0 0 2px var(--cyan);
+}
+.view-nav strong { font-size: 0.86rem; font-weight: 600; }
+.view-nav small { color: var(--label); font-size: 0.72rem; }
+.nav-icon {
+  width: 32px; height: 32px; border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+.view-nav button:hover .nav-icon { color: var(--text); }
+.view-nav button.is-active .nav-icon { background: var(--cyan-soft); color: var(--cyan); }
+
+/* Bloques secundarios: sin recuadro, solo espacio y una línea ultrafina. */
+.sidebar-summary,
+.admin-session {
+  padding: 20px 6px;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  border-radius: 0;
+  background: none;
+}
+.summary-label,
+.section-kicker {
+  font-family: var(--font-body);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--label);
+}
+.sidebar-summary strong { color: var(--text-strong); font-size: 0.9rem; font-weight: 600; }
+.summary-live { color: var(--text-muted); }
+.summary-live i { background: var(--emerald); box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.15); }
+.admin-session-user { color: var(--text-strong); }
+.sidebar-footer { padding: 20px 6px 0; border-top: 1px solid var(--hairline); }
+.connection-status { color: var(--label); }
+
+/* ---------- Encabezado y métricas sobre el fondo libre ---------- */
+.main { gap: 32px; }
+.main-header { align-items: flex-end; gap: 32px; }
+.main-header h2 {
+  color: var(--text-strong);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+.main-header p { color: var(--text-muted); }
+
+.stat-pills { gap: 0; border: 0; background: none; }
+.pill {
+  min-width: 108px;
+  padding: 4px 26px;
+  border: 0;
+  border-left: 1px solid var(--hairline);
+  border-radius: 0;
+  background: none;
+  text-align: left;
+}
+.pill:first-child { border-left: 0; padding-left: 0; }
+.pill strong {
+  font-size: 2.3rem;
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+.pill span {
+  display: block; margin-top: 6px;
+  font-size: 0.68rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--label);
+}
+.pill-free strong { color: var(--emerald); }
+.pill-occupied strong { color: var(--coral); }
+.pill-leaving strong { color: var(--amber); }
+
+/* ---------- Adiós a los contenedores padre ---------- */
+.camera-panel,
+.floor-panel,
+.campus-panel,
+.legend-panel,
+.audit-panel,
+.admins-panel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.camera-panel-head,
+.campus-panel-head,
+.floor-panel-head { margin-bottom: 22px; }
+.camera-panel-head h3,
+.campus-panel-head h3,
+.floor-panel-head h3 { color: var(--text-strong); font-size: 1.15rem; font-weight: 600; letter-spacing: -0.01em; }
+.campus-panel-head p,
+.audit-intro { color: var(--text-muted); }
+.updated { font-family: var(--font-body); font-size: 0.78rem; color: var(--label); }
+
+/* La leyenda flota bajo el plano, separada solo por una línea fina. */
+.legend-panel { padding-top: 22px; border-top: 1px solid var(--hairline); align-items: baseline; }
+.legend-panel h4 {
+  margin: 0;
+  font-size: 0.68rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--label);
+}
+.legend-item { color: var(--text-muted); }
+
+/* ---------- Superficies de vidrio ---------- */
+.camera-tile,
+.map-status-panel,
+.source-panel,
+.add-camera,
+.admins-form,
+.editor-toolbar,
+.spot-detail,
+.floor-empty {
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-card);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.6);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, background-color 0.25s ease;
+}
+.camera-tile:hover,
+.map-status-panel:hover,
+.source-panel:hover,
+.add-camera:hover,
+.admins-form:hover,
+.editor-toolbar:hover,
+.spot-detail:hover {
+  border-color: var(--glass-border-hover);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.05) inset,
+    0 0 0 1px rgba(56, 189, 248, 0.06),
+    0 14px 40px -16px rgba(56, 189, 248, 0.22);
+}
+.camera-tile { padding: 18px; gap: 14px; }
+.camera-tile-head h4 { color: var(--text-strong); font-weight: 600; }
+.map-status-panel { padding: 20px; }
+.source-panel, .add-camera { padding: 24px; }
+.floor-empty { color: var(--text-muted); border-style: dashed; }
+
+/* Medios (video, plano del campus): esquinas suaves y borde fino, sin marco pesado. */
+.camera-stage,
+.camera-tile-stage,
+.campus-stage {
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  background: #060C17;
+  box-shadow: 0 18px 44px -24px rgba(0, 0, 0, 0.8);
+  transition: border-color 0.25s ease;
+}
+.campus-image, .campus-dim { border-radius: 14px; }
+.camera-tile-stage { border-radius: 12px; }
+.camera-tile-stage:hover { border-color: var(--glass-border-hover); }
+
+/* Popovers y modales: vidrio más denso para que el texto se lea sobre el contenido. */
+.campus-card,
+.login-card {
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-card);
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(56, 189, 248, 0.05);
+}
+.campus-card h4, .login-card h3 { color: var(--text-strong); font-weight: 600; }
+.login-backdrop { background: rgba(4, 9, 18, 0.62); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.login-close { background: rgba(255, 255, 255, 0.05); border-radius: 8px; }
+
+/* Métricas dentro de tarjetas: números limpios con divisores verticales. */
+.map-status-summary,
+.campus-card-stats { gap: 0; }
+.map-status-summary div,
+.campus-card-stats div { padding: 0 14px; border-left: 1px solid var(--hairline); }
+.map-status-summary div:first-child,
+.campus-card-stats div:first-child { padding-left: 0; border-left: 0; }
+.map-status-summary strong,
+.campus-card-stats strong { color: var(--text-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+.map-status-summary span,
+.campus-card-stats span,
+.camera-tile-stats {
+  color: var(--label);
+}
+.map-status-summary span,
+.campus-card-stats span { font-size: 0.66rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.map-status-head,
+.campus-card-stats,
+.campus-card .campus-card-offline { border-color: var(--hairline); }
+.map-status-head h4 { color: var(--text-strong); font-weight: 600; }
+.free-text { color: var(--emerald); }
+.occupied-text { color: var(--coral); }
+.map-count {
+  border-radius: 999px;
+  background: var(--cyan-soft);
+  color: var(--cyan);
+  font-family: var(--font-body);
+  font-weight: 600;
+}
+
+/* ---------- Listas: filas limpias, sin cajitas ---------- */
+.spot-list,
+.campus-area-list { gap: 0; }
+.spot-list-item,
+.campus-area-item {
+  padding: 11px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--row-line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+.spot-list-item:last-child,
+.campus-area-item:last-child { border-bottom: 0; }
+.spot-list-item:hover,
+.campus-area-item:hover { background: rgba(255, 255, 255, 0.03); }
+.spot-list-item.is-selected,
+.campus-area-item.is-selected {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.12), transparent 90%);
+  box-shadow: inset 2px 0 0 var(--cyan);
+  border-color: var(--row-line);
+}
+.campus-area-icon { border-radius: 9px; background: var(--cyan-soft); color: var(--cyan); }
+.campus-area-text strong { color: var(--text-strong); }
+.campus-area-text small, .campus-area-hint, .empty-list { color: var(--text-muted); }
+.campus-area-state {
+  font-family: var(--font-body); font-size: 0.66rem; letter-spacing: 0.06em;
+  border-radius: 999px; color: var(--label); background: rgba(255, 255, 255, 0.04);
+}
+.campus-area-state.is-live { color: var(--emerald); background: rgba(16, 185, 129, 0.12); }
+
+/* ---------- Tablas integradas ---------- */
+.audit-table-wrap { border: 0; border-radius: 0; background: none; }
+.audit-table th {
+  padding: 0 14px 12px;
+  background: none;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 0.68rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--label);
+}
+.audit-table th:first-child, .audit-table td:first-child { padding-left: 4px; }
+.audit-table td {
+  padding: 14px;
+  border-bottom: 1px solid var(--row-line);
+  color: var(--text);
+  transition: background-color 0.18s ease;
+}
+.audit-table tbody tr:hover td { background: rgba(255, 255, 255, 0.025); }
+.audit-date, .audit-ip { color: var(--text-muted); }
+.audit-action { border-radius: 999px; padding: 3px 10px; }
+.audit-action.is-ok { color: var(--emerald); background: var(--free-soft); }
+.audit-action.is-warn { color: var(--amber); background: var(--warning-soft); }
+.audit-action.is-danger { color: var(--coral); background: var(--occupied-soft); }
+.admin-self-tag { background: var(--cyan-soft); color: var(--cyan); }
+
+/* ---------- Formularios ---------- */
+.source-field input,
+.login-field input,
+.map-list-tools input,
+.audit-tools select,
+.assign-label select,
+.grid-size-group input,
+.search-row input {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-control);
+  color: var(--text-strong);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+.source-field input:hover,
+.login-field input:hover,
+.map-list-tools input:hover,
+.audit-tools select:hover { border-color: rgba(255, 255, 255, 0.18); }
+.source-field input:focus,
+.login-field input:focus,
+.map-list-tools input:focus,
+.audit-tools select:focus,
+.assign-label select:focus,
+.grid-size-group input:focus,
+.search-row input:focus {
+  outline: none;
+  border-color: var(--cyan);
+  background: rgba(56, 189, 248, 0.05);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+.source-field input::placeholder,
+.login-field input::placeholder,
+.map-list-tools input::placeholder { color: rgba(143, 163, 191, 0.6); }
+.source-field > span,
+.login-field span,
+.source-modes legend { color: var(--text); font-weight: 600; }
+.source-field small, .field-hint { color: var(--label); }
+.admins-form input[aria-invalid='true'] { border-color: var(--coral); }
+.field-hint.is-error { color: #FDA4AF; }
+
+/* Opciones de modo: tarjetas livianas, sin fondo propio. */
+.source-modes label {
+  background: transparent;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+.source-modes label:hover { border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.02); }
+.source-modes label.is-active { border-color: rgba(56, 189, 248, 0.55); background: var(--cyan-soft); }
+.source-modes input { accent-color: var(--cyan); }
+.source-status dt { color: var(--label); }
+.source-status dd { color: var(--text-strong); }
+.source-status dd.is-stream { color: var(--emerald); }
+.source-status dd.is-video { color: var(--amber); }
+.source-status dd.is-offline { color: var(--coral); }
+
+/* ---------- Botones ---------- */
+/* Principal: cian sólido con un brillo suave. */
+.save-btn,
+.login-submit,
+.admin-session-btn.is-primary,
+.campus-card-cta,
+.mode-toggle.is-editing,
+.refresh-toggle.is-on {
+  border: 0;
+  border-radius: var(--radius-control);
+  background: linear-gradient(180deg, #4CC6FA 0%, var(--cyan) 55%, var(--cyan-strong) 100%);
+  color: var(--on-accent);
+  font-weight: 700;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 8px 22px -8px var(--cyan-glow);
+  transition: box-shadow 0.2s ease, filter 0.2s ease, transform 0.2s ease;
+}
+.save-btn:hover:not(:disabled),
+.login-submit:hover:not(:disabled),
+.admin-session-btn.is-primary:hover,
+.campus-card-cta:hover,
+.mode-toggle.is-editing:hover,
+.refresh-toggle.is-on:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.5), 0 10px 30px -8px rgba(56, 189, 248, 0.6);
+  transform: translateY(-1px);
+}
+.save-btn:disabled,
+.login-submit:disabled { box-shadow: none; filter: saturate(0.5); }
+
+/* Secundario: vidrio con borde fino. */
+.mode-toggle,
+.back-btn,
+.admin-session-btn,
+.refresh-toggle.is-off,
+.editor-toolbar .reset-btn,
+.source-actions .reset-btn,
+.camera-zone-toggle,
+.add-camera-clear,
+.login-close {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-control);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  box-shadow: none;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+.mode-toggle:hover:not(:disabled),
+.back-btn:hover,
+.admin-session-btn:not(.is-primary):hover,
+.refresh-toggle.is-off:hover,
+.editor-toolbar .reset-btn:hover,
+.source-actions .reset-btn:hover:not(:disabled),
+.camera-zone-toggle:hover,
+.add-camera-clear:hover,
+.login-close:hover {
+  border-color: var(--glass-border-hover);
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--text-strong);
+}
+.back-btn { color: var(--cyan); }
+
+/* Peligro: texto coral, sin relleno. */
+.camera-delete-btn,
+.camera-zone-remove,
+.mode-toggle.is-danger {
+  border: 1px solid rgba(244, 63, 94, 0.38);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: #FB7185;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+.camera-delete-btn:hover,
+.camera-zone-remove:hover,
+.mode-toggle.is-danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.1); border-color: rgba(244, 63, 94, 0.6); color: #FDA4AF; }
+
+/* Filtros y selectores segmentados: píldoras finas. */
+.filter-row button,
+.map-list-tools .filter-row button,
+.brush-group button {
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+.filter-row button:hover,
+.brush-group button:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.2); }
+.filter-row button.is-active,
+.brush-group button.is-active {
+  color: var(--cyan);
+  border-color: rgba(56, 189, 248, 0.5);
+  background: var(--cyan-soft);
+}
+.camera-tabs,
+.plan-view-toggle {
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.camera-tabs button,
+.plan-view-toggle button { border-radius: 999px; color: var(--text-muted); }
+.camera-tabs button.is-active,
+.plan-view-toggle button.is-active {
+  background: var(--cyan);
+  color: var(--on-accent);
+  box-shadow: 0 4px 14px -4px var(--cyan-glow);
+}
+.plan-controls {
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: rgba(9, 17, 30, 0.72);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+}
+.plan-controls button { background: rgba(255, 255, 255, 0.05); border-radius: 8px; }
+.plan-controls button:hover { background: var(--cyan-soft); color: var(--cyan); }
+.plan-gesture-hint, .plan-unplaced-note { background: rgba(9, 17, 30, 0.75); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+
+/* ---------- Etiquetas de estado ---------- */
+.camera-source-badge { font-family: var(--font-body); border-radius: 999px; padding: 3px 10px; background: rgba(255, 255, 255, 0.05); color: var(--text-muted); }
+.camera-source-badge.is-stream { color: var(--emerald); background: rgba(16, 185, 129, 0.12); }
+.camera-source-badge.is-video { color: var(--amber); background: rgba(245, 158, 11, 0.12); }
+.camera-source-badge.is-offline { color: var(--coral); background: rgba(244, 63, 94, 0.12); }
+.badge { border-radius: 999px; }
+
+/* Mensajes: franja suave con acento a la izquierda en vez de recuadro completo. */
+.source-message {
+  border: 0;
+  border-left: 2px solid currentColor;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+.source-message.is-ok { color: #6EE7B7; background: rgba(16, 185, 129, 0.08); }
+.source-message.is-error, .login-error { color: #FDA4AF; background: rgba(244, 63, 94, 0.08); }
+.source-message.is-info { color: #7DD3FC; background: rgba(56, 189, 248, 0.07); }
+.login-error { border: 0; border-left: 2px solid currentColor; border-radius: 0 var(--radius-control) var(--radius-control) 0; }
+.layout-status-msg, .camera-zones-message { color: #7DD3FC; }
+
+/* Elementos dentro del editor de plazas de la cámara: filas livianas. */
+.camera-zone-list li { background: rgba(255, 255, 255, 0.03); border: 1px solid var(--hairline); border-radius: 12px; }
+.accessible-check { border-radius: var(--radius-control); }
+
+/* Hotspots del campus en la nueva paleta. */
+.campus-hotspot { border-color: var(--cyan); background: rgba(56, 189, 248, 0.22); }
+.campus-hotspot-ring { border-color: var(--cyan); }
+.campus-hotspot-pin { background: var(--cyan); color: var(--on-accent); }
+.campus-hotspot-label { background: rgba(9, 17, 30, 0.85); border-color: rgba(56, 189, 248, 0.35); color: var(--text); }
+
+/* Pausar/reanudar la actualización es secundario: no compite con las acciones principales. */
+.refresh-toggle.is-on,
+.refresh-toggle.is-on:hover {
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  box-shadow: none;
+  filter: none;
+  transform: none;
+}
+.refresh-toggle.is-on:hover { border-color: var(--glass-border-hover); background: rgba(56, 189, 248, 0.08); }
+
+/* Principal deshabilitado: claramente apagado, sin brillo. */
+.save-btn:disabled,
+.login-submit:disabled {
+  background: rgba(56, 189, 248, 0.14);
+  color: rgba(230, 237, 247, 0.45);
+  box-shadow: none;
+  filter: none;
+  cursor: not-allowed;
+}
+
+/* Celda de acciones: sigue siendo celda de tabla, así la línea de la fila no se corta. */
+td.admins-actions { display: table-cell; text-align: right; }
+td.admins-actions .mode-toggle + .mode-toggle { margin-left: 6px; }
+
+.empty-list { font-size: 0.85rem; padding: 14px 4px; }
+
+/* Autos del plano: mismo coral que la leyenda y los contadores. */
+.stall-spot.status-occupied .car-svg,
+.stall-spot.status-occupied .car-model { --car-color: var(--coral); }
+
+@media (max-width: 980px) {
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--hairline); }
+}
+@media (max-width: 720px) {
+  .stat-pills { width: 100%; }
+  .pill { flex: 1; min-width: 0; padding: 4px 14px; }
+  .pill strong { font-size: 1.8rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-btn, .login-submit, .admin-session-btn.is-primary, .campus-card-cta,
+  .mode-toggle.is-editing, .refresh-toggle.is-on { transition: none; }
+  .save-btn:hover:not(:disabled), .login-submit:hover:not(:disabled),
+  .admin-session-btn.is-primary:hover, .campus-card-cta:hover,
+  .mode-toggle.is-editing:hover, .refresh-toggle.is-on:hover { transform: none; }
+}
+
+/* ---------- Vista previa de cámaras (estilo miniatura de transmisión) ---------- */
+.camera-tile-stage { isolation: isolate; }
+.camera-preview-image { transition: filter 0.25s ease, transform 0.35s ease; }
+.camera-preview-age {
+  position: absolute; left: 10px; bottom: 10px; z-index: 2;
+  padding: 3px 9px; border-radius: 999px;
+  font-size: 0.72rem; font-weight: 600; color: var(--text);
+  background: rgba(9, 17, 30, 0.72);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+.camera-preview-play {
+  position: absolute; left: 50%; top: 50%; z-index: 3;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 9px 16px; border-radius: 999px;
+  font-size: 0.84rem; font-weight: 700; color: var(--on-accent);
+  background: var(--cyan);
+  box-shadow: 0 8px 24px -6px var(--cyan-glow);
+  opacity: 0; transform: translate(-50%, -50%) scale(0.92);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  pointer-events: none;
+}
+.camera-tile-stage:hover .camera-preview-image,
+.camera-tile-stage:focus-visible .camera-preview-image { filter: brightness(0.55); transform: scale(1.02); }
+.camera-tile-stage:hover .camera-preview-play,
+.camera-tile-stage:focus-visible .camera-preview-play { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+@media (hover: none) {
+  .camera-preview-play { opacity: 1; transform: translate(-50%, -50%) scale(1); padding: 7px 13px; font-size: 0.78rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .camera-preview-image, .camera-preview-play { transition: none; }
+}
+
+/* ==========================================================================
+   RESPONSIVO · Tablet y celular
+   --------------------------------------------------------------------------
+   Va al final para ganarle a las capas anteriores (una de ellas fijaba la columna
+   del menú en 264px también en pantallas chicas, y aplastaba todo el contenido).
+   ========================================================================== */
+@media (max-width: 980px) {
+  .dashboard { grid-template-columns: minmax(0, 1fr); }
+
+  /* El menú lateral pasa a ser una barra superior fija. */
+  .sidebar {
+    position: sticky; top: 0; z-index: 50;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "brand session"
+      "nav   nav"
+      "foot  foot";
+    align-items: center;
+    gap: 10px 12px;
+    padding: 12px 16px 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+    background: rgba(9, 17, 30, 0.86);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+  }
+  .brand { grid-area: brand; min-height: 0; padding: 0; border-bottom: 0; gap: 10px; }
+  .brand-mark, .brand-logo { width: 34px; height: 42px; }
+  .brand h1 { font-size: 1rem; }
+  .brand p { font-size: 0.7rem; }
+
+  .admin-session {
+    grid-area: session;
+    flex-direction: row; align-items: center; gap: 10px;
+    padding: 0; border-top: 0;
+  }
+  .admin-session .summary-label { display: none; }
+  .admin-session-user { font-size: 0.8rem; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .admin-session-btn { margin-top: 0; padding: 8px 12px; font-size: 0.78rem; white-space: nowrap; }
+
+  /* "Estado del sistema" repite el total de plazas que ya muestra el encabezado. */
+  .sidebar-summary { display: none; }
+
+  /* Secciones como barra de pestañas de ancho igual: todas visibles, también la activa. */
+  .view-nav {
+    grid-area: nav;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 0;
+  }
+  .view-nav button {
+    width: 100%; min-height: 56px;
+    flex-direction: column; justify-content: center; gap: 4px;
+    padding: 6px 4px 8px;
+    text-align: center;
+    border-radius: 10px 10px 0 0;
+  }
+  .view-nav button > span:last-child { align-items: center; }
+  .view-nav small { display: none; }
+  .view-nav strong { font-size: 0.7rem; font-weight: 600; line-height: 1.2; }
+  .nav-icon { width: 26px; height: 26px; font-size: 0.9rem; }
+  .view-nav button.is-active {
+    background: linear-gradient(0deg, rgba(56, 189, 248, 0.14) 0%, transparent 100%);
+  }
+  /* La barra luminosa pasa del borde izquierdo al borde inferior. */
+  .view-nav button.is-active::before {
+    left: 10px; right: 10px; top: auto; bottom: 0;
+    width: auto; height: 3px; border-radius: 3px 3px 0 0;
+  }
+
+  .sidebar-footer { grid-area: foot; padding: 0 0 10px; border-top: 0; }
+  .refresh-toggle { width: 100%; padding: 7px 12px; font-size: 0.76rem; }
+
+  /* Contenido */
+  .main { padding: 22px 16px 36px; gap: 24px; }
+  .main-header { flex-direction: column; align-items: stretch; gap: 18px; }
+  .main-header h2 { font-size: clamp(1.7rem, 7.5vw, 2.4rem); }
+  .stat-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .pill { min-width: 0; padding: 2px 14px; }
+  .pill strong { font-size: 1.9rem; }
+
+  .map-layout,
+  .campus-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .map-status-panel { min-height: 0; }
+  .camera-stage { width: 100%; }
+
+  .camera-panel-head,
+  .campus-panel-head,
+  .floor-panel-head { flex-direction: column; align-items: stretch; gap: 12px; }
+  .camera-panel-actions,
+  .floor-panel-actions { flex-wrap: wrap; gap: 10px; }
+  .grid-size-group { margin-left: 0; }
+
+  .legend-panel { flex-direction: column; gap: 14px; }
+  .legend-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+  .legend-item { white-space: normal; font-size: 0.82rem; }
+
+  /* Tablas: se desplazan de lado dentro de su espacio, sin mover la página. */
+  .audit-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .audit-table { min-width: 620px; }
+  .audit-tools { width: 100%; }
+  .audit-tools label { flex: 1; }
+}
+
+@media (max-width: 560px) {
+  .brand p { display: none; }
+  .admin-session-user { display: none; }
+  .main { padding: 18px 14px 32px; }
+  .pill { padding: 2px 10px; }
+  .pill strong { font-size: 1.6rem; }
+  .pill span { font-size: 0.62rem; letter-spacing: 0.08em; }
+  .camera-tile { padding: 14px; }
+  .source-panel, .add-camera, .map-status-panel { padding: 16px; }
+  .legend-items { grid-template-columns: minmax(0, 1fr); }
+  .campus-card { width: min(240px, 70vw); }
+  /* Puntos del mapa del campus más chicos, para que no se tapen entre sí. */
+  .campus-hotspot { min-width: 24px; min-height: 24px; border-width: 1.5px; }
+  .campus-hotspot-pin { width: 16px; height: 16px; border-radius: 5px; font-size: 0.6rem; }
+  .campus-hotspot-label { top: calc(100% + 2px); padding: 0 4px; font-size: 0.52rem; }
+  .camera-tile-actions .mode-toggle,
+  .source-actions button { flex: 1; }
+  .source-actions { flex-direction: column; align-items: stretch; }
+}
+/* Sin señal: el aviso manda; no se ofrece "Ver en vivo" encima. */
+.camera-tile-stage:has(.camera-offline) .camera-preview-play { display: none; }
