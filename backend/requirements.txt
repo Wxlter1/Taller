@@ -5,4 +5,5 @@ opencv-python-headless
 ultralytics
 numpy
 requests
-shapely
+python-dotenv
+pymongo

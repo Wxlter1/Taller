@@ -1,4 +1,32 @@
 *.bat
+!start_project.bat
 env/
+.venv/
 __pycache__/
 *.pyc
+.runtime/
+backend/admin.json
+backend/.auth_secret
+backend/.detector_key
+# Retransmisiones configuradas desde el panel (pueden incluir usuario y contraseña de la cámara).
+backend/camera_sources.json
+backend/custom_cameras.json
+backend/audit_log.jsonl
+# Videos subidos desde el panel de administrador.
+videos/uploads/
+# Variables sensibles (enlaces de cámaras, dominio, claves). Solo se sube la plantilla.
+.env
+.env.*
+!.env.example
+smartparking.env
+
+# Grabaciones del campus que el sistema NO usa (originales y pruebas). No se suben.
+# Los videos de respaldo que sí usa cameras.json se suben con Git LFS (ver .gitattributes).
+videos/oak_20261104_123745.mp4
+videos/oak_20261104_124120.mp4
+videos/oak_20261104_133332.mp4
+videos/oak_20261104_134502.mp4
+videos/oak_20261104_134558.mp4
+
+# Caché de Vite (se regenera sola).
+.vite/
