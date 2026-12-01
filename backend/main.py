@@ -14,7 +14,7 @@ from urllib.parse import urlparse, urlunparse
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from . import db
@@ -33,7 +33,6 @@ from .auth import (
     verify_token,
 )
 from .cameras import ROOT_DIR, load_cameras
-from .yolo_service import YOLOService
 
 # ---------- Configuración ----------
 
@@ -42,7 +41,7 @@ STATIC_CAMERAS = load_cameras()
 for _camera in STATIC_CAMERAS:
     _camera.update({"origin": "config", "map": None})
 CAMERAS_BY_ID: Dict[str, dict] = {camera["id"]: camera for camera in STATIC_CAMERAS}
-# Los endpoints antiguos (/api/parking/update, /actualizar_estado) escriben en la primera cámara.
+# Primera cámara: los datos guardados en el formato antiguo (una sola cámara) se le asignan a ella.
 DEFAULT_CAMERA_ID = STATIC_CAMERAS[0]["id"]
 
 DETECTOR_TIMEOUT = 15.0
@@ -85,9 +84,6 @@ app.add_middleware(
     # Fecha de captura de la vista previa ("hace 8 s" en el mosaico).
     expose_headers=["X-Captured-At"],
 )
-
-model = YOLOService("models/best.pt")
-
 
 # ---------- Estado en memoria, por cámara ----------
 
@@ -885,14 +881,6 @@ def list_audit(
     """Registro de auditoría, más reciente primero (paginado con ?before=<ts>)."""
     return {"entries": db.list_audit(limit=limit, before=before, action=action)}
 
-@app.post("/detect/")
-async def detect(file: UploadFile = File(...), _admin: str = Depends(require_admin)):
-    image_bytes = await file.read(MAX_FRAME_BYTES + 1)
-    if len(image_bytes) > MAX_FRAME_BYTES:
-        raise HTTPException(status_code=413, detail="La imagen supera el límite de 5 MB.")
-    result = model.predict_image(image_bytes)
-    return JSONResponse(content=result)
-
 
 # ---------- Detector ----------
 
@@ -962,23 +950,3 @@ async def reset_camera(camera_id: str):
     get_camera_state(camera_id).reset()
     await broadcast_state()
     return {"success": True}
-
-
-# ---------- Compatibilidad con detectores anteriores (primera cámara) ----------
-
-@app.post("/api/parking/update", dependencies=[Depends(require_detector)])
-async def update_parking_status_legacy(update: ParkingUpdate):
-    return await update_camera_spots(DEFAULT_CAMERA_ID, update)
-
-@app.post("/api/parking/reset", dependencies=[Depends(require_detector)])
-async def reset_parking_legacy():
-    return await reset_camera(DEFAULT_CAMERA_ID)
-
-@app.post("/actualizar_estado", dependencies=[Depends(require_detector)])
-async def actualizar_estado_legacy(payload: dict):
-    """Detector antiguo que enviaba un diccionario {estado_plazas}."""
-    spots = [
-        ParkingSpot(spot_id=spot_id, status=normalize_status(status), confidence=1.0, timestamp=time.time())
-        for spot_id, status in payload.get("estado_plazas", {}).items()
-    ]
-    return await update_camera_spots(DEFAULT_CAMERA_ID, ParkingUpdate(spots=spots))

@@ -22,3 +22,6 @@ smartparking.env
 
 # Grabaciones grandes del campus (superan el límite de 100 MB de GitHub). Se copian al servidor aparte.
 videos/oak_*.mp4
+
+# Caché de Vite (se regenera sola).
+.vite/

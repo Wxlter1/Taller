@@ -15,8 +15,8 @@
 {$SITE_ADDRESS:localhost} {
 	tls {$CADDY_TLS:internal}
 
-	# API del backend. Solo se publica /api/*: los endpoints antiguos (/detect/,
-	# /actualizar_estado) quedan accesibles únicamente desde el propio servidor.
+	# API del backend. Solo se publica /api/* (el resto del backend queda accesible
+	# únicamente desde el propio servidor).
 	# flush_interval -1 envía los datos al instante (necesario para el SSE en
 	# vivo y para el video MJPEG de la cámara).
 	handle /api/* {
